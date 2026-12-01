@@ -8,6 +8,8 @@
 | OpenSSL 정적 라이브러리 | `/opt/xwaf-pqc/openssl/3.5.9/lib` |
 | HAProxy 바이너리 | `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy` |
 | 시험 endpoint | `127.0.0.1:18443` |
+| 운영 endpoint | `blog.plura.io` · `210.116.76.138:443` |
+| 운영 설정·unit | `/etc/xwaf-pqc/haproxy.cfg` · `/etc/systemd/system/haproxy-pqc.service` |
 | 서비스 계정 | `haproxy-pqc` |
 
 ## 1. 다운로드 및 준비
@@ -60,7 +62,7 @@ sudo dnf install dnf-plugins-core
 mkdir -p "$HOME/xwaf-pqc-input/rpms"
 cd "$HOME/xwaf-pqc-input/rpms"
 dnf download --resolve --alldeps --arch=x86_64,noarch \
-    gcc make binutils tar gzip pcre2-devel zlib-devel \
+    gcc make binutils tar gzip curl ca-certificates gnupg2 pcre2-devel zlib-devel \
     perl-interpreter perl-Time-Piece perl-IPC-Cmd perl-Test-Harness perl-Test-Simple
 sha256sum ./*.rpm > SHA256SUMS
 ```
@@ -335,7 +337,7 @@ ps -o pid,ppid,args --ppid "$MASTER"
 sudo ss -H -ltnp 'sport = :18443'
 ```
 
-로그와 프로세스 목록에서 새 worker를 확인합니다. 기존 worker는 진행 중인 연결을 마치고 종료할 수 있습니다. 4.1~4.4를 반복하고, 성공한 HTTP 요청이 로그에 `tls=TLSv1.3` 및 `group=X25519MLKEM768`로 남는지 확인합니다.
+reload 명령이 끝난 뒤 18443 포트를 새 worker가 수신할 때까지 `ss`로 확인합니다. 기존 worker는 진행 중인 연결을 마치고 종료할 수 있습니다. 새 worker가 수신하면 4.1~4.4를 반복하고, 성공한 HTTP 요청이 로그에 `tls=TLSv1.3` 및 `group=X25519MLKEM768`로 남는지 확인합니다.
 
 시험을 마치면 다음 명령으로 서비스를 중지합니다. 마지막 명령의 출력은 비어 있어야 합니다.
 
@@ -353,51 +355,114 @@ sudo rm -f -- "$CERT_DIR/key.pem" "$CERT_DIR/site.pem"
 
 ## 5. 운영 endpoint 적용
 
-운영에 적용하기 전에 실제 bind 주소·포트, 해당 DNS 이름이 SAN에 포함된 서버 인증서와 개인키·체인, xWAF 출발지 CIDR, origin 주소·프로토콜과 상태 확인 경로를 확정합니다.
+### 5.1 138번 서버의 `blog.plura.io` 구성
 
-3.2의 `global`과 `defaults`를 사용하고, 운영 설정 `/etc/xwaf-pqc/haproxy.cfg`의 frontend·backend를 아래 형식으로 작성합니다. `/etc/xwaf-pqc/xwaf-allowed.lst`에는 실제 xWAF 출발지 CIDR을 한 줄에 하나씩 넣습니다. `crt`에는 운영 leaf 인증서, 중간 인증서, 대응하는 개인키가 들어 있는 PEM을 지정하고 권한을 `0600`으로 설정합니다.
+굵은 선은 Rocky9에서 직접 검증한 경로입니다. 점선은 실제 xWAF 연동 검증이 남은 구간입니다.
 
-```haproxy
-frontend from_xwaf_pqc
-    bind __BIND_ADDRESS_AND_PORT__ ssl crt __SERVER_PEM__ ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
-    acl allowed_xwaf src -f /etc/xwaf-pqc/xwaf-allowed.lst
-    tcp-request connection reject unless allowed_xwaf
-    default_backend customer_origin
-
-backend customer_origin
-    server origin01 __HTTP_ORIGIN_ADDRESS_AND_PORT__ check
+```mermaid
+flowchart LR
+  C["Rocky9 · 외부 시험<br/>SNI / Host: blog.plura.io"]
+  W["xWAF"]
+  H["138-haproxy<br/>ens224: 210.116.76.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.9"]
+  B["BLOG-200 · nginx<br/>10.100.10.200:80"]
+  C ==>|"TLS 1.3 · X25519MLKEM768<br/>인증서 검증 OK · HTTP 200"| H
+  H ==>|"HTTP 80 · Host: blog.plura.io"| B
+  W -.->|"원본 방향 TLS 및 HTTP 응답 검증 대기"| H
 ```
 
-origin이 HTTPS이면 backend의 `server` 줄을 다음 형식으로 교체합니다. 상태 확인에도 origin의 SNI와 인증서 이름 검증을 적용합니다. 실제 응답을 확인할 수 있도록 애플리케이션의 상태 확인 경로와 Host 헤더를 반영합니다. [HAProxy 3.4 서버 TLS 설정](https://docs.haproxy.org/3.4/configuration.html#5.2)
+138번의 공인 주소 `210.116.76.138/26`은 `ens224`에 직접 할당하고, 사설 주소 `10.100.10.138/24`는 `ens192`에 둡니다. 운영 기동 전에 두 주소의 할당과 외부 클라이언트로의 반환 경로를 확인합니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
+
+3.2의 `global`과 `defaults`를 사용하고 `/etc/xwaf-pqc/haproxy.cfg`의 운영 frontend와 backend를 다음과 같이 작성합니다. 양쪽 443은 TLS 1.3과 `X25519MLKEM768`을 사용합니다. HAProxy는 TLS를 종료한 뒤 `BLOG-200`으로 HTTP를 전달합니다.
 
 ```haproxy
-    server origin01 __HTTPS_ORIGIN_ADDRESS_AND_PORT__ ssl verify required ca-file __ORIGIN_CA_FILE__ sni str(__ORIGIN_DNS_NAME__) verifyhost __ORIGIN_DNS_NAME__ check-sni __ORIGIN_DNS_NAME__ check
+frontend myfrontend_secure
+    bind 10.100.10.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
+    bind 210.116.76.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
+
+    acl blog_host hdr(host) -i blog.plura.io blog.plura.io:443
+    http-request deny unless blog_host
+    default_backend BLOG
+
+backend BLOG
+    balance roundrobin
+    option forwardfor
+    server BLOG-200 10.100.10.200:80 check
 ```
 
-3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성하고 `Description`, `RuntimeDirectory=haproxy-pqc`, `/run/haproxy-pqc/haproxy.pid`, 구성 파일 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. `__…__` 항목이 모두 실제 값으로 바뀌었는지 확인한 뒤 설정 검사와 기동을 합니다.
+`/etc/xwaf-pqc/SSL/plura.io.pem`은 서버 인증서와 대응하는 개인키를 포함하는 HAProxy용 PEM입니다. 발급 체인이 있는 인증서는 필요한 중간 인증서도 포함합니다. 파일은 root 소유 `0600`으로 관리합니다.
+
+사설망 상태 페이지를 구성할 경우 `listen stats`에 `bind 10.100.10.138:8088`, `mode http`, `stats enable`, `stats uri /haproxy?stats`, `stats show-node`를 설정하고 승인된 관리 인증 정보를 `stats auth`에 지정합니다. `BLOG-200`의 `L4OK`는 백엔드 TCP 상태를 나타냅니다. HTTP 응답은 5.3의 외부 요청으로 확인합니다.
+
+### 5.2 운영 서비스 기동과 reload
+
+3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성합니다. 운영용 `Description`, `RuntimeDirectory=haproxy-pqc`, PID 경로 `/run/haproxy-pqc/haproxy.pid`, 구성 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. unit을 최초 등록할 때는 설정과 unit을 검사한 뒤 기동합니다.
 
 ```bash
-sudo "$HA" -c -f /etc/xwaf-pqc/haproxy.cfg
-sudo systemd-analyze verify /etc/systemd/system/haproxy-pqc.service
-sudo systemctl daemon-reload
+HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+sudo "$HA" -c -f /etc/xwaf-pqc/haproxy.cfg &&
+sudo systemd-analyze verify /etc/systemd/system/haproxy-pqc.service &&
+sudo systemctl daemon-reload &&
 sudo systemctl start haproxy-pqc.service
-sudo systemctl status --no-pager haproxy-pqc.service
-sudo ss -ltnp
 ```
 
-firewalld가 활성화되어 있으면 실제 인터페이스의 zone을 확인하고, xWAF 출발지와 운영 리스너에 해당하는 규칙을 적용합니다. 아래 예시는 IPv4용입니다. 여러 CIDR을 쓰면 승인된 CIDR별로 규칙을 작성합니다. [firewalld rich rule 문법](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html)
+실행 중인 서비스에 `haproxy.cfg` 변경을 반영할 때는 아래와 같이 reload합니다. `ss`에서 공인·사설 443을 수신하는 새 worker를 확인한 뒤 외부 시험을 실행합니다.
+
+```bash
+HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+sudo "$HA" -c -f /etc/xwaf-pqc/haproxy.cfg &&
+sudo systemctl reload haproxy-pqc.service
+sudo journalctl -u haproxy-pqc.service -n 30 --no-pager
+sudo ss -lntp 'sport = :443'
+```
+
+### 5.3 운영 인증서 배포와 Rocky9 직접 시험
+
+138번에서 HAProxy가 사용하는 **자체 서명 X.509 서버 공개 인증서**를 추출합니다. `openssl x509`는 `CERTIFICATE` 블록만 출력합니다. 이 `.crt`를 신뢰된 경로로 Rocky9의 `/root/blog-origin.crt`에 복사합니다. 개인키가 포함된 HAProxy용 PEM은 서버에서 관리합니다. `--cacert`와 `-CAfile`은 해당 시험에서 공개 인증서를 신뢰 앵커로 지정합니다. [OpenSSL x509](https://docs.openssl.org/3.5/man1/openssl-x509/) · [OpenSSL 신뢰 앵커](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trust-anchors)
+
+```bash
+# 138번 서버의 root 셸
+openssl x509 -in /etc/xwaf-pqc/SSL/plura.io.pem -out /root/blog-origin.crt
+```
+
+Rocky9의 PQC 지원 OpenSSL에서 공인 IP로 직접 연결해 협상 그룹과 서버 이름을 확인합니다.
+
+```bash
+openssl s_client -connect 210.116.76.138:443 \
+    -servername blog.plura.io -tls1_3 -groups X25519MLKEM768 \
+    -CAfile /root/blog-origin.crt -verify_hostname blog.plura.io \
+    -verify_return_error -brief </dev/null
+```
+
+`Protocol version: TLSv1.3`, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768`을 확인합니다. `ClientHello`에서 그룹을 제안하고 `ServerHello`의 `key_share`에서 그룹을 선택합니다. `TLS_AES_256_GCM_SHA384`는 데이터 암호화에 쓰인 암호 스위트입니다. [TLS 1.3 키 교환](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8)
+
+같은 클라이언트에서 HTTPS 요청이 HTTP 백엔드까지 전달되는지 확인합니다. `--resolve`는 SNI와 HTTP Host를 `blog.plura.io`로 유지하며 공인 원본 IP를 시험합니다.
+
+```bash
+curl -v --noproxy '*' \
+    --resolve blog.plura.io:443:210.116.76.138 \
+    --tlsv1.3 --tls-max 1.3 --curves X25519MLKEM768 \
+    --cacert /root/blog-origin.crt \
+    --connect-timeout 5 --max-time 15 \
+    -o /dev/null -w '\nHTTP %{http_code}\n' https://blog.plura.io/
+```
+
+### 5.4 실제 xWAF 원본 연동
+
+xWAF의 원본 연결 대상은 `210.116.76.138:443`, SNI와 HTTP Host는 `blog.plura.io`입니다. xWAF의 원본 방향 TLS 클라이언트가 `X25519MLKEM768`을 지원하고 서버 인증서를 신뢰하도록 설정합니다. 실제 xWAF에서 원본으로 보낸 요청에서 PQC 협상, 인증서 검증, HTTP 응답을 확인합니다.
+
+xWAF 출발지의 TCP 443을 허용해야 할 때는 실제 egress CIDR과 `ens224`의 firewalld zone을 확정해 적용합니다. 아래는 IPv4 허용 규칙입니다. xWAF 출발지로 접근을 제한하려면 같은 zone의 기존 `https` 서비스, 443 포트 및 다른 허용 규칙도 함께 확인합니다. [firewalld rich rule 문법](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html)
 
 ```bash
 sudo firewall-cmd --get-active-zones
 ZONE='__ACTUAL_ZONE__'
 XWAF_CIDR='__ACTUAL_XWAF_IPV4_CIDR__'
-BIND_IP='__ACTUAL_BIND_IPV4__'
-PORT='__ACTUAL_TCP_PORT__'
+BIND_IP='210.116.76.138'
+PORT='443'
 RULE="rule family=\"ipv4\" source address=\"$XWAF_CIDR\" destination address=\"$BIND_IP\" port port=\"$PORT\" protocol=\"tcp\" accept"
 sudo firewall-cmd --zone="$ZONE" --add-rich-rule="$RULE"
 ```
 
-실제 xWAF에서 운영 주소·포트·SNI와 올바른 CA로 4.1~4.4를 수행합니다. 성공 검사의 HTTP 경로와 기대 응답은 실제 애플리케이션의 상태 확인 값으로 교체합니다. 응답과 HAProxy의 협상 그룹 로그가 모두 일치하면 설정을 영속화합니다.
+실제 xWAF 원본 요청이 성공하고 HAProxy의 협상 그룹 로그가 `X25519MLKEM768`로 확인되면 승인된 방화벽 규칙과 서비스를 영속화합니다.
 
 ```bash
 sudo firewall-cmd --permanent --zone="$ZONE" --add-rich-rule="$RULE"
@@ -408,6 +473,7 @@ sudo systemctl enable haproxy-pqc.service
 
 - 신규 운영 listener를 해제하려면 `sudo systemctl disable --now haproxy-pqc.service`를 실행합니다. 추가했던 firewalld 규칙은 같은 `ZONE`과 `RULE`로 `--remove-rich-rule="$RULE"`을 런타임과 `--permanent`에 각각 적용합니다.
 - 기존 PQC 구성을 갱신한 경우 1.1에서 보존한 설정과 unit 경로에서 직전 버전을 복원합니다. 바이너리와 설정 파일 경로가 일치하는지 확인한 뒤 `haproxy -c`, `systemctl daemon-reload`, 해당 unit 재기동과 `ss` 검사를 수행합니다.
+- 자체 서명 서버 인증서를 교체할 때는 새 공개 인증서를 xWAF와 시험 클라이언트의 신뢰 설정에 먼저 추가합니다. 서버 PEM을 교체하고 reload한 뒤 5.3의 검증을 반복합니다.
 - OpenSSL 패치 버전을 교체할 때는 새 버전을 별도 경로에 설치하고 그 정적 아카이브로 HAProxy를 다시 빌드합니다. ELF 의존성 확인과 새 루프백 시험을 통과한 바이너리의 경로로 systemd unit을 갱신한 뒤 재기동합니다.
 
 ## 7. 대상 장비에서 확인한 결과
@@ -422,8 +488,12 @@ sudo systemctl enable haproxy-pqc.service
 | 거절 연결 | X25519 단독, TLS 1.2, 잘못된 호스트 이름 모두 거절 |
 | reload | master `73457` 유지, worker `73459`에서 `73510`으로 교체, 네 시험 재통과 |
 | 종료 및 기존 상태 비교 | 시험 서비스 `inactive`·`disabled`, 18443 해제, OS OpenSSL·기존 리스너·방화벽·보안 정책이 작업 전과 일치 |
+| 운영 443 수신 | `210.116.76.138:443` 및 `10.100.10.138:443`에서 HAProxy 수신 확인 |
+| 공인 원본 직접 검증 | Rocky9에서 `Negotiated TLS1.3 group: X25519MLKEM768`, 인증서 검증 성공, `HTTP/1.1 200 OK` 확인 |
+| 공인 원본 거절 시험 | 별도의 외부 시험에서 X25519 단독 제안이 `handshake failure`로 거절됨 |
+| 실제 xWAF → 고객 HAProxy | 실제 xWAF 발신 요청 검증 대기 |
 
-직접 실행한 시험은 루프백 검증입니다. 5절의 운영용 endpoint와 실제 xWAF 연결은 별도로 검증합니다. 서버 시험 로그는 `/var/lib/xwaf-pqc/reports/20261201T043527Z/`에 있습니다. [상세 설치 결과](RESULT.md)
+Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니다. 설치와 루프백 시험의 서버 로그는 `/var/lib/xwaf-pqc/reports/20261201T043527Z/`에 있습니다.
 
 ## 참고 문서
 
