@@ -8,7 +8,7 @@
 | OpenSSL 정적 라이브러리 | `/opt/xwaf-pqc/openssl/3.5.9/lib` |
 | HAProxy 바이너리 | `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy` |
 | 시험 endpoint | `127.0.0.1:18443` |
-| 운영 endpoint | `blog.plura.io` · `210.116.76.138:443` |
+| 운영 endpoint | `blog.plura.io` · `211.43.76.138:443` |
 | 운영 설정·unit | `/etc/xwaf-pqc/haproxy.cfg` · `/etc/systemd/system/haproxy-pqc.service` |
 | 서비스 계정 | `haproxy-pqc` |
 
@@ -363,21 +363,21 @@ sudo rm -f -- "$CERT_DIR/key.pem" "$CERT_DIR/site.pem"
 flowchart LR
   C["Rocky9 · 외부 시험<br/>SNI / Host: blog.plura.io"]
   W["xWAF"]
-  H["138-haproxy<br/>ens224: 210.116.76.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.9"]
+  H["138-haproxy<br/>ens224: 211.43.76.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.9"]
   B["BLOG-200 · nginx<br/>10.100.10.200:80"]
   C ==>|"TLS 1.3 · X25519MLKEM768<br/>인증서 검증 OK · HTTP 200"| H
   H ==>|"HTTP 80 · Host: blog.plura.io"| B
   W -.->|"원본 방향 TLS 및 HTTP 응답 검증 대기"| H
 ```
 
-138번의 공인 주소 `210.116.76.138/26`은 `ens224`에 직접 할당하고, 사설 주소 `10.100.10.138/24`는 `ens192`에 둡니다. 운영 기동 전에 두 주소의 할당과 외부 클라이언트로의 반환 경로를 확인합니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
+138번의 공인 주소 `211.43.76.138/26`은 `ens224`에 직접 할당하고, 사설 주소 `10.100.10.138/24`는 `ens192`에 둡니다. 운영 기동 전에 두 주소의 할당과 외부 클라이언트로의 반환 경로를 확인합니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
 
 3.2의 `global`과 `defaults`를 사용하고 `/etc/xwaf-pqc/haproxy.cfg`의 운영 frontend와 backend를 다음과 같이 작성합니다. 양쪽 443은 TLS 1.3과 `X25519MLKEM768`을 사용합니다. HAProxy는 TLS를 종료한 뒤 `BLOG-200`으로 HTTP를 전달합니다.
 
 ```haproxy
 frontend myfrontend_secure
     bind 10.100.10.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
-    bind 210.116.76.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
+    bind 211.43.76.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
 
     acl blog_host hdr(host) -i blog.plura.io blog.plura.io:443
     http-request deny unless blog_host
@@ -427,7 +427,7 @@ openssl x509 -in /etc/xwaf-pqc/SSL/plura.io.pem -out /root/blog-origin.crt
 Rocky9의 PQC 지원 OpenSSL에서 공인 IP로 직접 연결해 협상 그룹과 서버 이름을 확인합니다.
 
 ```bash
-openssl s_client -connect 210.116.76.138:443 \
+openssl s_client -connect 211.43.76.138:443 \
     -servername blog.plura.io -tls1_3 -groups X25519MLKEM768 \
     -CAfile /root/blog-origin.crt -verify_hostname blog.plura.io \
     -verify_return_error -brief </dev/null
@@ -439,7 +439,7 @@ openssl s_client -connect 210.116.76.138:443 \
 
 ```bash
 curl -v --noproxy '*' \
-    --resolve blog.plura.io:443:210.116.76.138 \
+    --resolve blog.plura.io:443:211.43.76.138 \
     --tlsv1.3 --tls-max 1.3 --curves X25519MLKEM768 \
     --cacert /root/blog-origin.crt \
     --connect-timeout 5 --max-time 15 \
@@ -448,7 +448,7 @@ curl -v --noproxy '*' \
 
 ### 5.4 실제 xWAF 원본 연동
 
-xWAF의 원본 연결 대상은 `210.116.76.138:443`, SNI와 HTTP Host는 `blog.plura.io`입니다. xWAF의 원본 방향 TLS 클라이언트가 `X25519MLKEM768`을 지원하고 서버 인증서를 신뢰하도록 설정합니다. 실제 xWAF에서 원본으로 보낸 요청에서 PQC 협상, 인증서 검증, HTTP 응답을 확인합니다.
+xWAF의 원본 연결 대상은 `211.43.76.138:443`, SNI와 HTTP Host는 `blog.plura.io`입니다. xWAF의 원본 방향 TLS 클라이언트가 `X25519MLKEM768`을 지원하고 서버 인증서를 신뢰하도록 설정합니다. 실제 xWAF에서 원본으로 보낸 요청에서 PQC 협상, 인증서 검증, HTTP 응답을 확인합니다.
 
 xWAF 출발지의 TCP 443을 허용해야 할 때는 실제 egress CIDR과 `ens224`의 firewalld zone을 확정해 적용합니다. 아래는 IPv4 허용 규칙입니다. xWAF 출발지로 접근을 제한하려면 같은 zone의 기존 `https` 서비스, 443 포트 및 다른 허용 규칙도 함께 확인합니다. [firewalld rich rule 문법](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html)
 
@@ -456,7 +456,7 @@ xWAF 출발지의 TCP 443을 허용해야 할 때는 실제 egress CIDR과 `ens2
 sudo firewall-cmd --get-active-zones
 ZONE='__ACTUAL_ZONE__'
 XWAF_CIDR='__ACTUAL_XWAF_IPV4_CIDR__'
-BIND_IP='210.116.76.138'
+BIND_IP='211.43.76.138'
 PORT='443'
 RULE="rule family=\"ipv4\" source address=\"$XWAF_CIDR\" destination address=\"$BIND_IP\" port port=\"$PORT\" protocol=\"tcp\" accept"
 sudo firewall-cmd --zone="$ZONE" --add-rich-rule="$RULE"
@@ -488,7 +488,7 @@ sudo systemctl enable haproxy-pqc.service
 | 거절 연결 | X25519 단독, TLS 1.2, 잘못된 호스트 이름 모두 거절 |
 | reload | master `73457` 유지, worker `73459`에서 `73510`으로 교체, 네 시험 재통과 |
 | 종료 및 기존 상태 비교 | 시험 서비스 `inactive`·`disabled`, 18443 해제, OS OpenSSL·기존 리스너·방화벽·보안 정책이 작업 전과 일치 |
-| 운영 443 수신 | `210.116.76.138:443` 및 `10.100.10.138:443`에서 HAProxy 수신 확인 |
+| 운영 443 수신 | `211.43.76.138:443` 및 `10.100.10.138:443`에서 HAProxy 수신 확인 |
 | 공인 원본 직접 검증 | Rocky9에서 `Negotiated TLS1.3 group: X25519MLKEM768`, 인증서 검증 성공, `HTTP/1.1 200 OK` 확인 |
 | 공인 원본 거절 시험 | 별도의 외부 시험에서 X25519 단독 제안이 `handshake failure`로 거절됨 |
 | 실제 xWAF → 고객 HAProxy | 실제 xWAF 발신 요청 검증 대기 |
