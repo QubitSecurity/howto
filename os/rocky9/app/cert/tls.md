@@ -243,10 +243,12 @@ systemctl show haproxy.service -p CanReload -p ExecReload
 ## 5. Windows 11 Firefox 및 EDR에 배포
 
 세 대상에 전달하는 기본 파일은 **CA 서버의 `/root/private-ca/rootCA.crt`**입니다. 공개 인증서라 전달할 수 있습니다. 수신자가 다른 인증서를 신뢰하도록 바꿔치기되는 일을 막기 위해, CA 서버에서 확인한 루트 인증서 SHA-256 지문을 별도의 신뢰할 수 있는 채널로 전달하세요. [루트 CA 지문 확인 지침](https://www.rfc-editor.org/rfc/rfc9810.html#section-6.7.2)
+Windows 11, Firefox, EDR에 전달하는 인증서 파일은 **CA 서버의 `/root/private-ca/rootCA.crt` 하나**입니다. 수신자가 등록 전에 대조할 수 있도록, CA 서버에서 확인한 루트 인증서 SHA-256 지문을 별도의 신뢰할 수 있는 채널로 알려주세요. [루트 CA 지문 확인 지침](https://www.rfc-editor.org/rfc/rfc9810.html#section-6.7.2)
 
 ### Windows 11과 Chrome
 
 `rootCA.crt`를 그대로 사용합니다. 관리자 권한으로 `certlm.msc`를 열고 **로컬 컴퓨터 → 신뢰할 수 있는 루트 인증 기관 → 인증서**에서 가져오기 마법사를 실행하세요. `.cer` 제출이 필요한 도구를 쓸 때는 CA 서버에서 아래 명령으로 DER 사본을 만들면 됩니다. 두 형식의 인증서 지문은 같습니다. [Microsoft 인증서 저장소](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/local-machine-and-current-user-certificate-stores) · [OpenSSL 인증서 인코딩](https://docs.openssl.org/3.0/man1/openssl-x509/)
+PowerShell에서 받은 `rootCA.crt`의 SHA-256 지문을 확인하세요. 아래 경로는 파일을 저장한 위치에 맞게 바꿉니다. [Microsoft X.509 인증서 데이터 문서](https://learn.microsoft.com/dotnet/api/system.security.cryptography.x509certificates.x509certificate2.rawdata)
 
 ```bash
 cd /root/private-ca
@@ -258,7 +260,12 @@ Windows에서 OpenSSL 없이 PEM `.crt`의 인증서 지문을 대조하려면 �
 ```powershell
 certutil -decode C:\Temp\rootCA.crt C:\Temp\root-check.der
 Get-FileHash -Algorithm SHA256 C:\Temp\root-check.der
+$cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new('C:\Temp\rootCA.crt')
+$sha256 = [System.Security.Cryptography.SHA256]::Create()
+[BitConverter]::ToString($sha256.ComputeHash($cert.RawData)).Replace('-', ':')
 ```
+
+지문이 일치하면 관리자 권한으로 `certlm.msc`를 열고 **로컬 컴퓨터 → 신뢰할 수 있는 루트 인증 기관 → 인증서**에서 `rootCA.crt`를 가져오세요. [Microsoft 인증서 저장소](https://learn.microsoft.com/en-us/windows-hardware/drivers/install/local-machine-and-current-user-certificate-stores)
 
 ### Mozilla Firefox
 
@@ -275,6 +282,7 @@ Windows에서 **설치한 타사 루트 인증서를 자동으로 신뢰**하는
 | CA 서버 | 암호화된 `rootCA.key`와 보호된 백업, `rootCA.crt`, `rootCA.srl`, `root-ca.cnf`. 발급 기록으로 `example.com.csr`, `example.com.crt`와 `server.ext`를 보관합니다. |
 | HAProxy 서버 | 사이트 키가 포함된 운영 `example.com.pem`과 이전 PEM 백업. |
 | Windows 11, Firefox, EDR 개발자 | 공개 `rootCA.crt` 또는 같은 인증서의 DER `.cer` 사본, 루트 인증서 지문. |
+| Windows 11, Firefox, EDR 개발자 | 공개 인증서 파일 `rootCA.crt` 하나. 루트 SHA-256 지문은 별도 채널로 전달합니다. |
 
 루트 개인키는 CA 서버와 보호된 백업에 보관하세요. 사이트 개인키가 들어 있는 `example.com.key`와 `example.com.pem`은 운영자만 접근할 수 있게 유지합니다. 롤백용 PEM을 확보하고 새 인증서의 적용 확인까지 마치면 CA 서버의 임시 사이트 키·PEM 사본과 HAProxy 수신 폴더의 중복 PEM을 정리할 수 있습니다. [X.509 개인키 보호 지침](https://www.rfc-editor.org/rfc/rfc5280.html#section-8)
 
