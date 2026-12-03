@@ -1,12 +1,14 @@
 # Rocky Linux 8에서 HAProxy 3.4 LTS + OpenSSL 3.5 LTS 설치
 
-이 매뉴얼은 Rocky Linux 8.10 x86_64에서 HAProxy 3.4.9에 OpenSSL 3.5.9를 정적으로 링크하고, 수신 연결을 TLS 1.3 및 `X25519MLKEM768`로 제한하는 절차입니다. `X25519MLKEM768`은 X25519와 ML-KEM-768을 결합한 하이브리드 키 교환 그룹입니다. 버전 기준일은 2026-12-01입니다. [HAProxy 3.4 배포](https://www.haproxy.org/download/3.4/src/) · [OpenSSL 3.5 LTS 배포](https://www.openssl-library.org/source/) · [샘플 매뉴얼](https://github.com/QubitSecurity/howto/tree/main/os/rocky8/app/haproxy)
+이 매뉴얼은 Rocky Linux 8.10 x86_64에서 HAProxy 3.4.9에 OpenSSL 3.5.10를 정적으로 링크하고, 수신 연결을 TLS 1.3 및 `X25519MLKEM768`로 제한하는 절차입니다. `X25519MLKEM768`은 X25519와 ML-KEM-768을 결합한 하이브리드 키 교환 그룹입니다. 버전 기준일은 2026-12-04입니다. [HAProxy 3.4 배포](https://www.haproxy.org/download/3.4/src/) · [OpenSSL 3.5 LTS 배포](https://www.openssl-library.org/source/) · [샘플 매뉴얼](https://github.com/QubitSecurity/howto/tree/main/os/rocky8/app/haproxy)
+
+기존 OpenSSL 3.5.9 운영 설치의 갱신은 **8절**부터 진행합니다. 7절에는 기존 설치의 실측 결과를 기록했습니다.
 
 | 구성 | 경로 |
 |---|---|
-| OpenSSL CLI | `/opt/xwaf-pqc/openssl/3.5.9/bin/openssl` |
-| OpenSSL 정적 라이브러리 | `/opt/xwaf-pqc/openssl/3.5.9/lib` |
-| HAProxy 바이너리 | `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy` |
+| OpenSSL CLI | `/opt/xwaf-pqc/openssl/3.5.10/bin/openssl` |
+| OpenSSL 정적 라이브러리 | `/opt/xwaf-pqc/openssl/3.5.10/lib` |
+| HAProxy 바이너리 | `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy` |
 | 시험 endpoint | `127.0.0.1:18443` |
 | 운영 endpoint | `blog.plura.io:443` · 바인드 및 원본 접속 주소 확인은 5.1 참조 |
 | 운영 설정·unit | `/etc/xwaf-pqc/haproxy.cfg` · `/etc/systemd/system/haproxy-pqc.service` |
@@ -45,7 +47,7 @@ fi
 
 ### 1.2 빌드 의존성 설치
 
-Rocky Linux 8 BaseOS와 AppStream에서 아래 패키지와 해결된 의존성을 준비합니다. OpenSSL 설정에는 Rocky 8에서 별도 패키지인 `Time::Piece`가 필요합니다. 다음 명령으로 빌드에 필요한 Perl 모듈이 현재 스트림에서 로드되는지 확인합니다. [OpenSSL Perl 요구 사항](https://github.com/openssl/openssl/blob/openssl-3.5.9/NOTES-PERL.md) · [Rocky AppStream 패키지](https://dl.rockylinux.org/pub/rocky/8/AppStream/x86_64/os/Packages/p/)
+Rocky Linux 8 BaseOS와 AppStream에서 아래 패키지와 해결된 의존성을 준비합니다. OpenSSL 설정에는 Rocky 8에서 별도 패키지인 `Time::Piece`가 필요합니다. 다음 명령으로 빌드에 필요한 Perl 모듈이 현재 스트림에서 로드되는지 확인합니다. [OpenSSL Perl 요구 사항](https://github.com/openssl/openssl/blob/openssl-3.5.10/NOTES-PERL.md) · [Rocky AppStream 패키지](https://dl.rockylinux.org/pub/rocky/8/AppStream/x86_64/os/Packages/p/)
 
 인터넷 연결이 있는 Rocky 8 서버에서는 해당 저장소를 사용합니다.
 
@@ -100,15 +102,15 @@ perl -MTime::Piece -e 'print "$Time::Piece::VERSION\n"'
 
 ### 1.3 소스 다운로드와 서명 검증
 
-인터넷에 연결된 준비 장비에서 소스와 OpenSSL 서명, 공식 키를 다운로드합니다. 대상 서버에 직접 다운로드할 수 없는 경우 `xwaf-pqc-input` 디렉터리 전체를 SSH로 전송합니다. 체크섬과 서명은 대상에서도 확인합니다. [HAProxy 배포](https://www.haproxy.org/download/3.4/src/) · [OpenSSL 3.5.9 릴리스](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9) · [OpenSSL 공식 서명 키](https://www.openssl-library.org/source/)
+인터넷에 연결된 준비 장비에서 소스와 OpenSSL 서명, 공식 키를 다운로드합니다. 대상 서버에 직접 다운로드할 수 없는 경우 `xwaf-pqc-input` 디렉터리 전체를 SSH로 전송합니다. 체크섬과 서명은 대상에서도 확인합니다. [HAProxy 배포](https://www.haproxy.org/download/3.4/src/) · [OpenSSL 3.5.10 릴리스](https://github.com/openssl/openssl/releases/tag/openssl-3.5.10) · [OpenSSL 공식 서명 키](https://www.openssl-library.org/source/)
 
 ```bash
 mkdir -p "$HOME/xwaf-pqc-input"
 cd "$HOME/xwaf-pqc-input"
 curl -fLO https://www.haproxy.org/download/3.4/src/haproxy-3.4.9.tar.gz
 curl -fLO https://www.haproxy.org/download/3.4/src/haproxy-3.4.9.tar.gz.sha256
-curl -fLO https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz
-curl -fLO https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz.asc
+curl -fLO https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz
+curl -fLO https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz.asc
 curl -fLO https://www.openssl-library.org/source/pubkeys.asc
 ```
 
@@ -125,32 +127,32 @@ cd "$HOME/xwaf-pqc-input"
 sha256sum -c haproxy-3.4.9.tar.gz.sha256
 sha256sum -c <<'EOF'
 896c55b6029ec2a841617e92a327a335f36a8968e7d51a47eada159673c2f320  haproxy-3.4.9.tar.gz
-603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a  openssl-3.5.9.tar.gz
+809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz
 EOF
 KEYRING=$(mktemp -d)
 gpg --homedir "$KEYRING" --batch --import pubkeys.asc
 gpg --homedir "$KEYRING" --batch --status-fd 1 --verify \
-    openssl-3.5.9.tar.gz.asc openssl-3.5.9.tar.gz > "$KEYRING/verify.status" &&
+    openssl-3.5.10.tar.gz.asc openssl-3.5.10.tar.gz > "$KEYRING/verify.status" &&
     awk '$2=="VALIDSIG" && $NF=="B146647E45A7B33947AB226B2A2C87D161692D40" { print; ok=1 }
          END { exit !ok }' "$KEYRING/verify.status"
 ```
 
 ## 2. 설치
 
-### 2.1 OpenSSL 3.5.9
+### 2.1 OpenSSL 3.5.10
 
-일반 계정에서 빌드와 테스트를 진행합니다. `make test`가 성공하면 관리자 권한으로 버전별 경로에 설치합니다. `no-shared`는 HAProxy 링크에 사용될 `libssl.a`와 `libcrypto.a`를 생성합니다. [OpenSSL 빌드 매뉴얼](https://github.com/openssl/openssl/blob/openssl-3.5.9/INSTALL.md)
+일반 계정에서 빌드와 테스트를 진행합니다. `make test`가 성공하면 관리자 권한으로 버전별 경로에 설치합니다. `no-shared`는 HAProxy 링크에 사용될 `libssl.a`와 `libcrypto.a`를 생성합니다. [OpenSSL 빌드 매뉴얼](https://github.com/openssl/openssl/blob/openssl-3.5.10/INSTALL.md)
 
 ```bash
 INPUT="$HOME/xwaf-pqc-input"
 WORK=$(mktemp -d /var/tmp/xwaf-pqc-build.XXXXXX)
-SSL_PREFIX=/opt/xwaf-pqc/openssl/3.5.9
-HA_PREFIX=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9
+SSL_PREFIX=/opt/xwaf-pqc/openssl/3.5.10
+HA_PREFIX=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10
 SSL="$SSL_PREFIX/bin/openssl"
 HA="$HA_PREFIX/sbin/haproxy"
 
-tar -C "$WORK" -xzf "$INPUT/openssl-3.5.9.tar.gz"
-cd "$WORK/openssl-3.5.9"
+tar -C "$WORK" -xzf "$INPUT/openssl-3.5.10.tar.gz"
+cd "$WORK/openssl-3.5.10"
 ./Configure no-shared --prefix="$SSL_PREFIX" \
     --openssldir="$SSL_PREFIX/ssl" --libdir=lib
 make -j 2
@@ -184,7 +186,7 @@ ldd "$HA"
 sudo sha256sum -c "$BACKUP/os-openssl.sha256"
 ```
 
-`haproxy -vv`에서 HAProxy `3.4.9`와 `Built with SSL library version` 및 `Running on SSL library version` 두 항목의 `OpenSSL 3.5.9`를 확인합니다. `readelf`와 `ldd` 결과에 `libssl.so` 및 `libcrypto.so` 항목이 없어야 하고 `ldd`의 모든 동적 의존성 경로가 해석되어야 합니다. 배포판 OpenSSL 바이너리와 라이브러리 체크섬은 백업 값과 일치해야 합니다.
+`haproxy -vv`에서 HAProxy `3.4.9`와 `Built with SSL library version` 및 `Running on SSL library version` 두 항목의 `OpenSSL 3.5.10`를 확인합니다. `readelf`와 `ldd` 결과에 `libssl.so` 및 `libcrypto.so` 항목이 없어야 하고 `ldd`의 모든 동적 의존성 경로가 해석되어야 합니다. 배포판 OpenSSL 바이너리와 라이브러리 체크섬은 백업 값과 일치해야 합니다.
 
 ## 3. 루프백 서비스 구성
 
@@ -247,9 +249,9 @@ Wants=network-online.target
 Type=notify
 RuntimeDirectory=haproxy-pqc-canary
 RuntimeDirectoryMode=0750
-ExecStartPre=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy -c -f /etc/xwaf-pqc/canary/haproxy.cfg
-ExecStart=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy -Ws -f /etc/xwaf-pqc/canary/haproxy.cfg -p /run/haproxy-pqc-canary/haproxy.pid
-ExecReload=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy -c -f /etc/xwaf-pqc/canary/haproxy.cfg
+ExecStartPre=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy -c -f /etc/xwaf-pqc/canary/haproxy.cfg
+ExecStart=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy -Ws -f /etc/xwaf-pqc/canary/haproxy.cfg -p /run/haproxy-pqc-canary/haproxy.pid
+ExecReload=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy -c -f /etc/xwaf-pqc/canary/haproxy.cfg
 ExecReload=/bin/kill -USR2 $MAINPID
 KillMode=mixed
 Restart=on-failure
@@ -408,7 +410,7 @@ CA 서버에서 발급한 `plura.io.renewed.crt`와 공개 `rootCA.crt`를 138�
     set -euo pipefail
     umask 077
     cd /root/plura-site-certificate
-    SSL=/opt/xwaf-pqc/openssl/3.5.9/bin/openssl
+    SSL=/opt/xwaf-pqc/openssl/3.5.10/bin/openssl
     CERT=plura.io.renewed.crt
     KEY_SOURCE=/etc/xwaf-pqc/SSL/plura.io.pem
     STAGED=plura.io.renewed.pem
@@ -441,7 +443,7 @@ CA 서버에서 발급한 `plura.io.renewed.crt`와 공개 `rootCA.crt`를 138�
 3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성합니다. 운영용 `Description`, `RuntimeDirectory=haproxy-pqc`, PID 경로 `/run/haproxy-pqc/haproxy.pid`, 구성 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. 최초 설치에서는 5.1의 운영 경로에 PEM을 설치한 뒤 설정과 unit을 검사합니다. 이미 운영 PEM이 있다면 아래의 운영 PEM 교체 절차를 사용합니다.
 
 ```bash
-HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy
 LIVE=/etc/xwaf-pqc/SSL/plura.io.pem
 sudo test ! -e "$LIVE" &&
 sudo test ! -L "$LIVE" &&
@@ -462,7 +464,7 @@ sudo systemctl start haproxy-pqc.service
 (
     set -euo pipefail
     umask 077
-    HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+    HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy
     CFG=/etc/xwaf-pqc/haproxy.cfg
     STAGED=/root/plura-site-certificate/plura.io.renewed.pem
     LIVE=$(readlink -e -- /etc/xwaf-pqc/SSL/plura.io.pem)
@@ -580,7 +582,7 @@ sudo systemctl enable haproxy-pqc.service
     trap 'rm -f -- "$next"' EXIT
     cp -a -- "$backup" "$next"
     mv -T -- "$next" "$LIVE"
-    /opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy -c -f /etc/xwaf-pqc/haproxy.cfg
+    /opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy -c -f /etc/xwaf-pqc/haproxy.cfg
     systemctl reload haproxy-pqc.service
     journalctl -u haproxy-pqc.service -n 30 --no-pager
 )
@@ -609,9 +611,88 @@ Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니
 
 갱신 PEM 적용 후에는 시험 시각과 원본 IP, 서버 인증서 SHA-256 지문, CA 검증 결과, `X25519MLKEM768` 협상, Rocky 9 직접 연결 및 실제 xWAF 경유 HTTP 상태를 기록합니다. 갱신 PEM의 실측은 기록 대기 상태입니다.
 
+## 8. 운영 OpenSSL 3.5.9를 3.5.10으로 갱신
+
+관련 보안 권고는 2026-11-24에 공개됐고, 보안 릴리스 3.5.10은 2026-12-01에 공개됐습니다. 정적 링크 구성에서는 OpenSSL을 병행 설치한 뒤 HAProxy를 다시 빌드하고 새 바이너리로 서비스를 시작해야 패치가 적용됩니다. [OpenSSL 보안 권고](https://www.openssl-library.org/news/secadv/20261124.txt) · [OpenSSL 3.5 릴리스 노트](https://www.openssl-library.org/news/openssl-3.5-notes/)
+
+### 8.1 현재 설치 확인
+
+`sysadmin@10.100.10.138`에서 실행합니다. 운영 unit, 실행 파일, SSL 버전, 리스너를 확인합니다. 전환 전에도 5.3의 방식으로 실제 연결의 인증서 지문, PQC 협상, HTTP 응답을 기록합니다. 운영이 여전히 자체 서명 서버 인증서를 제공한다면 해당 인증서용으로 이미 검증한 신뢰 파일을 사용합니다.
+
+```bash
+UNIT=haproxy-pqc.service
+systemctl is-active "$UNIT"
+systemctl show "$UNIT" -p FragmentPath -p DropInPaths -p MainPID -p ExecStart
+sudo systemctl cat "$UNIT"
+pid=$(systemctl show "$UNIT" -p MainPID --value)
+sudo readlink -e "/proc/$pid/exe"
+sudo "/proc/$pid/exe" -vv | grep -E 'HAProxy version|Built with (SSL library|OpenSSL) version|Running on (SSL library|OpenSSL) version'
+sudo ss -lntp 'sport = :443'
+```
+
+### 8.2 운영 서비스와 병행 빌드
+
+1. 1.1의 설정 백업과 OS OpenSSL 체크섬 기록을 실행합니다.
+2. 1.3의 OpenSSL 3.5.10 및 HAProxy 3.4.9 소스와 서명을 확보합니다. 폐쇄망이면 인터넷이 연결된 준비 장비에서 받은 파일을 전송한 뒤 대상 서버에서 SHA-256과 서명을 검증합니다. [공식 릴리스 자산](https://github.com/openssl/openssl/releases/expanded_assets/openssl-3.5.10) · [공식 OpenSSL 서명키](https://www.openssl-library.org/source/)
+3. 2.1과 2.2의 빌드 절차를 실행합니다. OpenSSL 3.5.10은 `no-shared` 빌드와 전체 `make test`를 통과한 뒤 `/opt/xwaf-pqc/openssl/3.5.10`에 설치합니다. 운영 빌드 옵션과 새 라이브러리로 HAProxy 3.4.9를 재빌드합니다. 새 HAProxy의 빌드·실행 SSL 버전이 모두 3.5.10인지, ELF의 동적 의존성에 `libssl.so`와 `libcrypto.so`가 없는지 확인합니다.
+4. 3~4절에서 루프백 PQC 접속 성공과 X25519 단독·TLS 1.2·잘못된 이름 거절을 확인합니다.
+
+### 8.3 운영 전환과 확인
+
+8.1에서 운영 unit 경로가 `/etc/systemd/system/haproxy-pqc.service`이고 구성 경로가 `/etc/xwaf-pqc/haproxy.cfg`인지 확인합니다. drop-in에서 실행 경로를 설정하는 경우 실제 유효한 설정을 백업하고 그 경로를 갱신합니다. 기본 구성의 경우 아래를 실행합니다.
+
+```bash
+(
+    set -euo pipefail
+    UNIT_FILE=/etc/systemd/system/haproxy-pqc.service
+    NEW_HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy
+    test "$(systemctl show haproxy-pqc.service -p FragmentPath --value)" = "$UNIT_FILE"
+    sudo "$NEW_HA" -c -f /etc/xwaf-pqc/haproxy.cfg
+    sudo install -d -m 0700 /var/backups/xwaf-pqc
+    backup=$(sudo mktemp -d /var/backups/xwaf-pqc/openssl-upgrade.XXXXXX)
+    sudo cp -a -- "$UNIT_FILE" "$backup/haproxy-pqc.service"
+    printf '복구에 사용할 unit 백업 %s\n' "$backup/haproxy-pqc.service"
+)
+```
+
+`sudoedit /etc/systemd/system/haproxy-pqc.service`에서 `ExecStartPre`, `ExecStart`, `ExecReload`에 있는 HAProxy 실행 파일 경로를 `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy`로 바꿉니다. 서비스 재시작 중 기존 연결이 끊길 수 있으므로 운영 전환은 점검 시간에 실행합니다. [HAProxy 관리 매뉴얼](https://docs.haproxy.org/3.4/management.html)
+
+```bash
+sudo systemd-analyze verify /etc/systemd/system/haproxy-pqc.service &&
+sudo systemctl daemon-reload &&
+sudo systemctl restart haproxy-pqc.service &&
+systemctl is-active haproxy-pqc.service
+```
+
+8.1을 반복해 실제 PID의 실행 경로와 SSL 버전 3.5.10을 확인합니다. 이어서 새 연결을 열어 기존 인증서 지문, `Verification: OK`, `X25519MLKEM768`, HTTP 200을 확인합니다. xWAF가 운영 경로라면 실제 xWAF 요청도 검증합니다. OS OpenSSL 체크섬은 1.1의 기준값과 비교합니다.
+
+### 8.4 전환 실패 시 복구
+
+8.3에서 기록한 unit 백업을 복원하고, 3.5.9 바이너리로 설정 검사 후 기존 서비스를 재시작합니다.
+
+```bash
+(
+    set -euo pipefail
+    read -r -p '8.3에서 기록한 unit 백업 전체 경로: ' backup
+    UNIT_FILE=/etc/systemd/system/haproxy-pqc.service
+    OLD_HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+    sudo test -s "$backup"
+    sudo "$OLD_HA" -c -f /etc/xwaf-pqc/haproxy.cfg
+    sudo cp -a -- "$backup" "$UNIT_FILE"
+    sudo systemd-analyze verify "$UNIT_FILE"
+    sudo systemctl daemon-reload
+    sudo systemctl restart haproxy-pqc.service
+    systemctl is-active haproxy-pqc.service
+    pid=$(systemctl show haproxy-pqc.service -p MainPID --value)
+    test "$(sudo readlink -e "/proc/$pid/exe")" = "$OLD_HA"
+)
+```
+
+복구 후 8.1의 TLS·HTTP 기준 시험을 다시 실행합니다. 2026-12-04 현재 대상 서버의 SSH 연결 시간 초과로 3.5.10 운영 반영과 실측 검증은 대기 상태입니다.
+
 ## 참고 문서
 
 - [QubitSecurity Rocky Linux 8 HAProxy 매뉴얼](https://github.com/QubitSecurity/howto/tree/main/os/rocky8/app/haproxy)
 - [HAProxy 3.4 구성 매뉴얼](https://docs.haproxy.org/3.4/configuration.html)
 - [HAProxy 3.4 관리 매뉴얼](https://docs.haproxy.org/3.4/management.html)
-- [OpenSSL 3.5.9 소스 빌드](https://github.com/openssl/openssl/blob/openssl-3.5.9/INSTALL.md)
+- [OpenSSL 3.5.10 소스 빌드](https://github.com/openssl/openssl/blob/openssl-3.5.10/INSTALL.md)
