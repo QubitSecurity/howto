@@ -397,21 +397,21 @@ fi
 flowchart LR
   C["Rocky9 · 외부 시험<br/>SNI / Host: blog.plura.io"]
   W["xWAF"]
-  H["138-haproxy<br/>ens224: 210.116.76.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.10"]
+  H["138-haproxy<br/>ens224: 211.116.75.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.10"]
   B["BLOG-200 · nginx<br/>10.100.10.200:80"]
   C ==>|"TLS 1.3 · X25519MLKEM768<br/>인증서 검증 OK · HTTP 200"| H
   H ==>|"HTTP 80 · Host: blog.plura.io"| B
   W -.->|"원본 방향 TLS 및 HTTP 응답 검증 대기"| H
 ```
 
-2026-12-04에 `ens224`의 `210.116.76.138/26`, `ens192`의 `10.100.10.138/24`와 두 주소의 443 리스너를 확인했습니다. Rocky 9의 원본 직접 시험은 공개 주소 `210.116.76.138`을 사용했습니다. 주소를 바꾼 경우 `ip -br -4 addr`와 `sudo ss -lntp 'sport = :443'`로 인터페이스와 리스너를 확인합니다. NAT 또는 VIP를 사용하면 로컬 바인드 주소와 외부 접속 주소가 다를 수 있습니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
+2026-12-04에 `ens224`의 `211.116.75.138/26`, `ens192`의 `10.100.10.138/24`와 두 주소의 443 리스너를 확인했습니다. Rocky 9의 원본 직접 시험은 공개 주소 `211.116.75.138`을 사용했습니다. 주소를 바꾼 경우 `ip -br -4 addr`와 `sudo ss -lntp 'sport = :443'`로 인터페이스와 리스너를 확인합니다. NAT 또는 VIP를 사용하면 로컬 바인드 주소와 외부 접속 주소가 다를 수 있습니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
 
 3.2의 `global`과 `defaults`를 사용하고 `/etc/xwaf-pqc/haproxy.cfg`의 운영 frontend와 backend를 다음과 같이 작성합니다. 양쪽 443은 TLS 1.3과 `X25519MLKEM768`을 사용합니다. HAProxy는 TLS를 종료한 뒤 `BLOG-200`으로 HTTP를 전달합니다.
 
 ```haproxy
 frontend myfrontend_secure
     bind 10.100.10.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
-    bind 210.116.76.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
+    bind 211.116.75.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
 
     acl blog_host hdr(host) -i blog.plura.io blog.plura.io:443
     http-request deny unless blog_host
@@ -554,7 +554,7 @@ sudo ss -lntp 'sport = :443'
 
 ```bash
 # Rocky 9 시험 클라이언트의 root Bash
-ORIGIN_IP=210.116.76.138
+ORIGIN_IP=211.116.75.138
 TRUST_FILE=/root/blog-origin.crt
 openssl x509 -in "$TRUST_FILE" -noout -subject -sha256 -fingerprint
 ```
@@ -805,8 +805,8 @@ Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니
 | 확인 항목 | 결과 |
 |---|---|
 | 서비스 및 부팅 자동 시작 | `haproxy-pqc.service`가 `active`, `enabled` 상태로 확인됐습니다. `multi-user.target.wants`의 등록 링크로 다음 부팅 시 자동 시작 설정을 확인했습니다. |
-| 서버 직접 TLS 시험 | 138번에서 `10.100.10.138:443`, `210.116.76.138:443` 양쪽에 직접 연결했습니다. OpenSSL 출력에서 TLS 1.3, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768` 및 HTTP 200을 확인했습니다. |
-| Rocky 9에서 공개 원본 직접 시험 | 08:03:52 KST 응답 기록에서 `--noproxy blog.plura.io`로 `210.116.76.138:443`에 직접 연결했습니다. 기존 `/root/blog-origin.crt`로 인증서 검증이 성공했고, TLS 1.3과 `HTTP/1.1 200 OK`가 확인됐습니다. |
+| 서버 직접 TLS 시험 | 138번에서 `10.100.10.138:443`, `211.116.75.138:443` 양쪽에 직접 연결했습니다. OpenSSL 출력에서 TLS 1.3, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768` 및 HTTP 200을 확인했습니다. |
+| Rocky 9에서 공개 원본 직접 시험 | 08:03:52 KST 응답 기록에서 `--noproxy blog.plura.io`로 `211.116.75.138:443`에 직접 연결했습니다. 기존 `/root/blog-origin.crt`로 인증서 검증이 성공했고, TLS 1.3과 `HTTP/1.1 200 OK`가 확인됐습니다. |
 | Rocky 9에서 프록시를 경유한 시험 | 프록시 `172.16.11.205:3128`는 CONNECT에 200을 반환했고, 이어진 TLS 핸드셰이크는 실패했습니다. 원본 직접 시험에는 5.3의 프록시 제외 옵션을 사용합니다. |
 | 실제 xWAF 원본 연동 | xWAF 발신 요청의 협상 그룹과 HTTP 응답은 5.4에서 검증합니다. |
 
