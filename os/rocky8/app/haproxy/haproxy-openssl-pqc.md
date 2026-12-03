@@ -120,73 +120,103 @@ curl -fLO https://www.openssl-library.org/source/pubkeys.asc
 scp -P 22 -o StrictHostKeyChecking=yes -r "$HOME/xwaf-pqc-input" sysadmin@10.100.10.138:
 ```
 
-대상 서버에서 체크섬, 서명 및 키 지문을 확인합니다. OpenSSL `VALIDSIG`의 기본 키 지문은 `B146647E45A7B33947AB226B2A2C87D161692D40`입니다.
+대상 서버에서 체크섬, 서명 및 키 지문을 확인합니다. OpenSSL `VALIDSIG`의 기본 키 지문은 `B146647E45A7B33947AB226B2A2C87D161692D40`입니다. 마지막 검증 완료 메시지가 나온 뒤 2절로 진행합니다.
 
 ```bash
-cd "$HOME/xwaf-pqc-input"
-sha256sum -c haproxy-3.4.9.tar.gz.sha256
-sha256sum -c <<'EOF'
+(
+    set -euo pipefail
+    cd "$HOME/xwaf-pqc-input"
+    sha256sum -c haproxy-3.4.9.tar.gz.sha256
+    sha256sum -c <<'EOF'
 896c55b6029ec2a841617e92a327a335f36a8968e7d51a47eada159673c2f320  haproxy-3.4.9.tar.gz
 809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03  openssl-3.5.10.tar.gz
 EOF
-KEYRING=$(mktemp -d)
-gpg --homedir "$KEYRING" --batch --import pubkeys.asc
-gpg --homedir "$KEYRING" --batch --status-fd 1 --verify \
-    openssl-3.5.10.tar.gz.asc openssl-3.5.10.tar.gz > "$KEYRING/verify.status" &&
+    KEYRING=$(mktemp -d)
+    gpg --homedir "$KEYRING" --batch --import pubkeys.asc
+    gpg --homedir "$KEYRING" --batch --no-auto-key-retrieve --status-fd 1 --verify \
+        openssl-3.5.10.tar.gz.asc openssl-3.5.10.tar.gz > "$KEYRING/verify.status"
     awk '$2=="VALIDSIG" && $NF=="B146647E45A7B33947AB226B2A2C87D161692D40" { print; ok=1 }
          END { exit !ok }' "$KEYRING/verify.status"
+    echo '소스 체크섬 및 OpenSSL 서명 검증 완료'
+)
 ```
 
 ## 2. 설치
 
 ### 2.1 OpenSSL 3.5.10
 
-일반 계정에서 빌드와 테스트를 진행합니다. `make test`가 성공하면 관리자 권한으로 버전별 경로에 설치합니다. `no-shared`는 HAProxy 링크에 사용될 `libssl.a`와 `libcrypto.a`를 생성합니다. [OpenSSL 빌드 매뉴얼](https://github.com/openssl/openssl/blob/openssl-3.5.10/INSTALL.md)
+일반 계정에서 빌드와 테스트를 진행합니다. `make test`를 통과한 산출물을 `DESTDIR`에 준비합니다. `no-shared`는 HAProxy 링크에 사용될 `libssl.a`와 `libcrypto.a`를 생성합니다. [OpenSSL 빌드 매뉴얼](https://github.com/openssl/openssl/blob/openssl-3.5.10/INSTALL.md)
 
 ```bash
 INPUT="$HOME/xwaf-pqc-input"
 WORK=$(mktemp -d /var/tmp/xwaf-pqc-build.XXXXXX)
+STAGE="$WORK/stage"
 SSL_PREFIX=/opt/xwaf-pqc/openssl/3.5.10
 HA_PREFIX=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10
 SSL="$SSL_PREFIX/bin/openssl"
 HA="$HA_PREFIX/sbin/haproxy"
 
-tar -C "$WORK" -xzf "$INPUT/openssl-3.5.10.tar.gz"
-cd "$WORK/openssl-3.5.10"
-./Configure no-shared --prefix="$SSL_PREFIX" \
-    --openssldir="$SSL_PREFIX/ssl" --libdir=lib
-make -j 2
-HARNESS_JOBS=2 make test
+(
+    set -euo pipefail
+    tar -C "$WORK" -xzf "$INPUT/openssl-3.5.10.tar.gz"
+    cd "$WORK/openssl-3.5.10"
+    ./Configure no-shared --prefix="$SSL_PREFIX" \
+        --openssldir="$SSL_PREFIX/ssl" --libdir=lib
+    make -j 2
+    HARNESS_JOBS=2 make test
+    make DESTDIR="$STAGE" install_sw install_ssldirs
+    export OPENSSL_CONF="$STAGE$SSL_PREFIX/ssl/openssl.cnf"
+    "$STAGE$SSL" version
+    "$STAGE$SSL" list -tls1_3 -tls-groups | grep -F X25519MLKEM768
+    ls -l "$STAGE$SSL_PREFIX/lib/libssl.a" "$STAGE$SSL_PREFIX/lib/libcrypto.a"
+    test -z "$(find "$STAGE$SSL_PREFIX/lib" -maxdepth 1 \( -name 'libssl.so*' -o -name 'libcrypto.so*' \) -print -quit)"
+)
 ```
 
-```bash
-sudo sh -c 'umask 022; exec make install_sw install_ssldirs'
-"$SSL" version
-"$SSL" list -tls1_3 -tls-groups | grep -F X25519MLKEM768
-ls -l "$SSL_PREFIX/lib/libssl.a" "$SSL_PREFIX/lib/libcrypto.a"
-find "$SSL_PREFIX/lib" -maxdepth 1 \( -name 'libssl.so*' -o -name 'libcrypto.so*' \) -print
-```
-
-마지막 `find`의 출력은 비어 있어야 합니다.
+임시 경로의 OpenSSL로 시험 인증서를 발급하려면 `OPENSSL_CONF="$STAGE$SSL_PREFIX/ssl/openssl.cnf"`를 해당 명령에 지정합니다.
 
 ### 2.2 HAProxy 3.4.9
 
-같은 Bash에서 전용 OpenSSL의 헤더와 정적 아카이브 디렉터리를 지정합니다. 라이브러리 경로에 OpenSSL의 정적 아카이브만 있으므로 HAProxy가 해당 아카이브로 링크됩니다. [HAProxy 공식 소스](https://www.haproxy.org/download/3.4/src/) · [HAProxy 빌드 옵션](https://github.com/haproxy/haproxy/blob/master/INSTALL)
+같은 Bash에서 준비해 둔 OpenSSL 헤더와 정적 아카이브를 사용해 HAProxy를 빌드합니다. 관리자 권한은 검증이 끝난 두 산출물을 버전별 경로에 복사할 때 사용합니다. [HAProxy 공식 소스](https://www.haproxy.org/download/3.4/src/) · [HAProxy 빌드 옵션](https://github.com/haproxy/haproxy/blob/master/INSTALL)
 
 ```bash
-tar -C "$WORK" -xzf "$INPUT/haproxy-3.4.9.tar.gz"
-cd "$WORK/haproxy-3.4.9"
-HA_BUILD=( TARGET=linux-glibc USE_OPENSSL=1 USE_PCRE2=1 USE_PCRE2_JIT=1 USE_ZLIB=1
-           SSL_INC="$SSL_PREFIX/include" SSL_LIB="$SSL_PREFIX/lib" )
-make -j 2 "${HA_BUILD[@]}"
-sudo sh -c 'umask 022; exec make "$@"' sh "${HA_BUILD[@]}" PREFIX="$HA_PREFIX" install
-"$HA" -vv
-readelf -d "$HA" | grep NEEDED
-ldd "$HA"
-sudo sha256sum -c "$BACKUP/os-openssl.sha256"
+(
+    set -euo pipefail
+    tar -C "$WORK" -xzf "$INPUT/haproxy-3.4.9.tar.gz"
+    cd "$WORK/haproxy-3.4.9"
+    HA_BUILD=( TARGET=linux-glibc USE_OPENSSL=1 USE_PCRE2=1 USE_PCRE2_JIT=1 USE_ZLIB=1
+               SSL_INC="$STAGE$SSL_PREFIX/include" SSL_LIB="$STAGE$SSL_PREFIX/lib" )
+    make -j 2 "${HA_BUILD[@]}"
+    make "${HA_BUILD[@]}" PREFIX="$HA_PREFIX" DESTDIR="$STAGE" install
+    "$STAGE$HA" -vv
+    readelf -d "$STAGE$HA" | grep NEEDED
+    ldd "$STAGE$HA"
+)
 ```
 
-`haproxy -vv`에서 HAProxy `3.4.9`와 `Built with SSL library version` 및 `Running on SSL library version` 두 항목의 `OpenSSL 3.5.10`를 확인합니다. `readelf`와 `ldd` 결과에 `libssl.so` 및 `libcrypto.so` 항목이 없어야 하고 `ldd`의 모든 동적 의존성 경로가 해석되어야 합니다. 배포판 OpenSSL 바이너리와 라이브러리 체크섬은 백업 값과 일치해야 합니다.
+`haproxy -vv`에서 HAProxy `3.4.9`와 `Built with SSL library version` 및 `Running on SSL library version` 두 항목의 `OpenSSL 3.5.10`을 확인합니다. `readelf`와 `ldd` 결과에 `libssl.so` 및 `libcrypto.so` 항목이 없어야 하고 `ldd`의 모든 동적 의존성 경로가 해석되어야 합니다.
+
+같은 Bash에서 두 산출물을 설치합니다. 동일한 버전 경로가 이미 있으면 설치 명령이 멈춥니다. 8.1에서 기존 설치의 버전과 unit 경로를 확인합니다.
+
+```bash
+(
+    set -euo pipefail
+    test -x "$STAGE$SSL"
+    test -x "$STAGE$HA"
+    for prefix in "$SSL_PREFIX" "$HA_PREFIX"; do
+        sudo test ! -e "$prefix"
+        sudo test ! -L "$prefix"
+    done
+    sudo install -d -m 0755 -- "$(dirname "$SSL_PREFIX")" "$(dirname "$HA_PREFIX")"
+    sudo cp -a --no-preserve=ownership -- "$STAGE$SSL_PREFIX" "$SSL_PREFIX"
+    sudo cp -a --no-preserve=ownership -- "$STAGE$HA_PREFIX" "$HA_PREFIX"
+    sudo chmod -R go-w,go+rX -- "$SSL_PREFIX" "$HA_PREFIX"
+    sudo restorecon -R "$SSL_PREFIX" "$HA_PREFIX"
+    cmp "$STAGE$SSL" "$SSL"
+    cmp "$STAGE$HA" "$HA"
+    sudo sha256sum -c "$BACKUP/os-openssl.sha256"
+)
+```
 
 ## 3. 루프백 서비스 구성
 
@@ -351,8 +381,10 @@ sudo ss -H -ltn 'sport = :18443'
 포트 해제와 `inactive` 상태를 확인한 뒤 이 시험에서 생성한 개인키와 결합 PEM을 정리합니다. 다음 시험에서 새 시험 인증서와 키를 생성합니다.
 
 ```bash
-systemctl is-active haproxy-pqc-canary.service
-sudo rm -f -- "$CERT_DIR/key.pem" "$CERT_DIR/site.pem"
+if [ "$(systemctl show haproxy-pqc-canary.service -p ActiveState --value)" = inactive ] &&
+    [ -z "$(sudo ss -H -ltn 'sport = :18443')" ]; then
+    sudo rm -f -- /etc/xwaf-pqc/canary/key.pem /etc/xwaf-pqc/canary/site.pem
+fi
 ```
 
 ## 5. 운영 endpoint 적용
@@ -440,7 +472,7 @@ CA 서버에서 발급한 `plura.io.renewed.crt`와 공개 `rootCA.crt`를 138�
 
 #### 최초 기동
 
-3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성합니다. 운영용 `Description`, `RuntimeDirectory=haproxy-pqc`, PID 경로 `/run/haproxy-pqc/haproxy.pid`, 구성 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. 최초 설치에서는 5.1의 운영 경로에 PEM을 설치한 뒤 설정과 unit을 검사합니다. 이미 운영 PEM이 있다면 아래의 운영 PEM 교체 절차를 사용합니다.
+3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성합니다. 운영용 `Description`, `RuntimeDirectory=haproxy-pqc`, PID 경로 `/run/haproxy-pqc/haproxy.pid`, 구성 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. 최초 설치에서는 5.1의 운영 경로에 PEM을 설치한 뒤 설정과 unit을 검사합니다.
 
 ```bash
 HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy
@@ -456,9 +488,20 @@ sudo systemctl daemon-reload &&
 sudo systemctl start haproxy-pqc.service
 ```
 
+#### 설치된 운영 서비스 기동
+
+8.5처럼 운영 PEM과 unit이 이미 준비된 경우, 운영 443 시험을 진행하기로 한 시점에 아래를 실행합니다. 이어서 5.3의 직접 접속과 5.4의 xWAF 경유 접속을 시험합니다.
+
+```bash
+sudo /opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy -c -f /etc/xwaf-pqc/haproxy.cfg &&
+sudo systemctl start haproxy-pqc.service &&
+systemctl is-active haproxy-pqc.service &&
+sudo ss -lntp 'sport = :443'
+```
+
 #### 운영 PEM 교체
 
-138번의 root Bash에서 실행합니다. 현재 unit과 설정 경로를 `systemctl cat haproxy-pqc.service`로 확인합니다. 아래 명령은 이미 운영 PEM이 있는 환경에서 직전 PEM을 백업하고 갱신 PEM을 반영합니다. 설정 검사가 실패하면 디스크의 기존 PEM을 즉시 복원합니다.
+138번의 root Bash에서 실행합니다. 현재 unit과 설정 경로를 `systemctl cat haproxy-pqc.service`로 확인합니다. 직전 PEM을 백업하고 갱신 PEM을 반영합니다. 설정 검사가 실패하면 디스크의 기존 PEM을 즉시 복원합니다. 실행 중인 서비스는 reload하고, 중지 상태에서는 다음 기동에 사용할 PEM을 준비합니다.
 
 ```bash
 (
@@ -466,8 +509,11 @@ sudo systemctl start haproxy-pqc.service
     umask 077
     HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy
     CFG=/etc/xwaf-pqc/haproxy.cfg
+    UNIT=haproxy-pqc.service
     STAGED=/root/plura-site-certificate/plura.io.renewed.pem
     LIVE=$(readlink -e -- /etc/xwaf-pqc/SSL/plura.io.pem)
+    state=$(systemctl show "$UNIT" -p ActiveState --value)
+    test "$state" = active || test "$state" = inactive
     test -s "$STAGED"
     test -f "$LIVE"
 
@@ -481,6 +527,7 @@ sudo systemctl start haproxy-pqc.service
     trap 'rm -f -- "$next"' EXIT
     install -o root -g root -m 0600 -- "$STAGED" "$next"
     if selinuxenabled; then chcon --reference="$LIVE" "$next"; fi
+    test "$(systemctl show "$UNIT" -p ActiveState --value)" = "$state"
     mv -T -- "$next" "$LIVE"
     if ! "$HA" -c -f "$CFG"; then
         cp -a -- "$backup" "$next"
@@ -488,13 +535,16 @@ sudo systemctl start haproxy-pqc.service
         echo '설정 검사 실패로 직전 PEM을 복원했습니다.' >&2
         exit 1
     fi
-    systemctl reload haproxy-pqc.service
-    journalctl -u haproxy-pqc.service -n 30 --no-pager
+    if [ "$state" = active ]; then
+        systemctl reload "$UNIT"
+        journalctl -u "$UNIT" -n 30 --no-pager
+    fi
+    systemctl show "$UNIT" -p ActiveState -p MainPID
     ss -lntp 'sport = :443'
 )
 ```
 
-5.3의 새 연결에서 제공되는 인증서의 지문이 갱신본과 같고 HTTP 200이 반환되어야 교체 완료입니다. reload 또는 새 연결 검증에 실패하면 6절의 백업 복원 절차를 사용합니다.
+서비스가 실행 중이면 5.3의 새 연결에서 갱신 인증서 지문과 HTTP 200을 확인합니다. 중지 중에 PEM을 반영한 경우 이 검증은 다음 기동 후에 실행합니다. reload 또는 새 연결 검증에 실패하면 6절의 백업 복원 절차를 사용합니다.
 
 ### 5.3 운영 인증서 배포와 Rocky9 직접 시험
 
@@ -563,18 +613,21 @@ sudo systemctl enable haproxy-pqc.service
 ## 6. 복구와 업데이트
 
 - 신규 운영 listener를 해제하려면 `sudo systemctl disable --now haproxy-pqc.service`를 실행합니다. 추가했던 firewalld 규칙은 같은 `ZONE`과 `RULE`로 `--remove-rich-rule="$RULE"`을 런타임과 `--permanent`에 각각 적용합니다.
-- 기존 PQC 구성을 갱신한 경우 1.1에서 보존한 설정과 unit 경로에서 직전 버전을 복원합니다. 바이너리와 설정 파일 경로가 일치하는지 확인한 뒤 `haproxy -c`, `systemctl daemon-reload`, 해당 unit 재기동과 `ss` 검사를 수행합니다.
+- 기존 PQC 구성을 갱신한 경우 1.1의 백업에서 직전 설정과 unit을 복원합니다. 바이너리와 설정 파일 경로를 확인한 뒤 `haproxy -c`와 `systemctl daemon-reload`를 실행합니다. 재기동 여부는 변경 전 서비스 상태에 따릅니다.
 - 같은 루트 CA가 서명한 서버 인증서를 갱신할 때는 새 PEM을 배포합니다. 루트 CA를 변경하면 새 PEM을 적용하기 전에 xWAF와 시험 클라이언트에 새 `rootCA.crt`를 등록합니다.
-- OpenSSL 패치 버전을 교체할 때는 새 버전을 별도 경로에 설치하고 그 정적 아카이브로 HAProxy를 다시 빌드합니다. ELF 의존성 확인과 새 루프백 시험을 통과한 바이너리의 경로로 systemd unit을 갱신한 뒤 재기동합니다.
+- OpenSSL 패치 버전 교체와 직전 바이너리로의 복구는 8.3과 8.4를 따릅니다.
 
 ### 인증서 교체 복구
 
-138번의 root Bash에서 5.2가 출력한 직전 PEM 백업 경로를 입력합니다. 복원 후 설정 검사, reload, 실제 연결 검증 순으로 진행합니다.
+138번의 root Bash에서 5.2가 출력한 직전 PEM 백업 경로를 입력합니다. 복원 후 설정을 검사합니다. 서비스가 실행 중이면 reload하고 실제 연결을 검증합니다.
 
 ```bash
 (
     set -euo pipefail
     umask 077
+    UNIT=haproxy-pqc.service
+    state=$(systemctl show "$UNIT" -p ActiveState --value)
+    test "$state" = active || test "$state" = inactive
     read -r -p '직전 PEM 백업 전체 경로: ' backup
     test -s "$backup"
     LIVE=$(readlink -e -- /etc/xwaf-pqc/SSL/plura.io.pem)
@@ -583,8 +636,11 @@ sudo systemctl enable haproxy-pqc.service
     cp -a -- "$backup" "$next"
     mv -T -- "$next" "$LIVE"
     /opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy -c -f /etc/xwaf-pqc/haproxy.cfg
-    systemctl reload haproxy-pqc.service
-    journalctl -u haproxy-pqc.service -n 30 --no-pager
+    if [ "$state" = active ]; then
+        systemctl reload "$UNIT"
+        journalctl -u "$UNIT" -n 30 --no-pager
+    fi
+    systemctl show "$UNIT" -p ActiveState -p MainPID
 )
 ```
 
@@ -617,17 +673,25 @@ Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니
 
 ### 8.1 현재 설치 확인
 
-`sysadmin@10.100.10.138`에서 실행합니다. 운영 unit, 실행 파일, SSL 버전, 리스너를 확인합니다. 전환 전에도 5.3의 방식으로 실제 연결의 인증서 지문, PQC 협상, HTTP 응답을 기록합니다. 운영이 여전히 자체 서명 서버 인증서를 제공한다면 해당 인증서용으로 이미 검증한 신뢰 파일을 사용합니다.
+`sysadmin@10.100.10.138`에서 실행합니다. 실행 중이면 실제 프로세스의 바이너리를, 중지 중이면 unit에 등록된 다음 기동 바이너리를 확인합니다. 운영 서비스가 실행 중인 경우 5.3의 방식으로 인증서 지문, PQC 협상, HTTP 응답을 기록합니다. 자체 서명 서버 인증서를 제공한다면 해당 인증서용으로 이미 검증한 신뢰 파일을 사용합니다.
 
 ```bash
-UNIT=haproxy-pqc.service
-systemctl is-active "$UNIT"
-systemctl show "$UNIT" -p FragmentPath -p DropInPaths -p MainPID -p ExecStart
-sudo systemctl cat "$UNIT"
-pid=$(systemctl show "$UNIT" -p MainPID --value)
-sudo readlink -e "/proc/$pid/exe"
-sudo "/proc/$pid/exe" -vv | grep -E 'HAProxy version|Built with (SSL library|OpenSSL) version|Running on (SSL library|OpenSSL) version'
-sudo ss -lntp 'sport = :443'
+(
+    set -euo pipefail
+    UNIT=haproxy-pqc.service
+    systemctl show "$UNIT" -p ActiveState -p UnitFileState -p FragmentPath -p DropInPaths -p MainPID -p ExecStart
+    sudo systemctl cat "$UNIT"
+    pid=$(systemctl show "$UNIT" -p MainPID --value)
+    if [ "$pid" -gt 0 ]; then
+        HA=$(sudo readlink -e "/proc/$pid/exe")
+    else
+        HA=$(systemctl show "$UNIT" -p ExecStart --value | sed -n 's/^{ path=\([^ ;]*\) ;.*/\1/p')
+    fi
+    sudo test -x "$HA"
+    printf '확인할 HAProxy %s\n' "$HA"
+    sudo "$HA" -vv | grep -E 'HAProxy version|Built with (SSL library|OpenSSL) version|Running on (SSL library|OpenSSL) version'
+    sudo ss -lntp 'sport = :443'
+)
 ```
 
 ### 8.2 운영 서비스와 병행 빌드
@@ -639,56 +703,93 @@ sudo ss -lntp 'sport = :443'
 
 ### 8.3 운영 전환과 확인
 
-8.1에서 운영 unit 경로가 `/etc/systemd/system/haproxy-pqc.service`이고 구성 경로가 `/etc/xwaf-pqc/haproxy.cfg`인지 확인합니다. drop-in에서 실행 경로를 설정하는 경우 실제 유효한 설정을 백업하고 그 경로를 갱신합니다. 기본 구성의 경우 아래를 실행합니다.
+8.1에서 운영 unit 경로가 `/etc/systemd/system/haproxy-pqc.service`이고 구성 경로가 `/etc/xwaf-pqc/haproxy.cfg`인지 확인합니다. drop-in에서 실행 경로를 설정하는 경우 실제 유효한 설정을 백업하고 그 경로를 갱신합니다. 기본 구성에서는 138번의 root Bash에서 아래를 실행합니다. 후보 unit과 새 바이너리로 운영 설정을 검증한 뒤 교체합니다. 실행 중인 서비스의 재시작은 점검 시간에 작업합니다. [HAProxy 관리 매뉴얼](https://docs.haproxy.org/3.4/management.html)
 
 ```bash
 (
     set -euo pipefail
-    UNIT_FILE=/etc/systemd/system/haproxy-pqc.service
+    umask 077
+    UNIT=haproxy-pqc.service
+    UNIT_FILE="/etc/systemd/system/$UNIT"
+    OLD_HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
     NEW_HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy
-    test "$(systemctl show haproxy-pqc.service -p FragmentPath --value)" = "$UNIT_FILE"
-    sudo "$NEW_HA" -c -f /etc/xwaf-pqc/haproxy.cfg
-    sudo install -d -m 0700 /var/backups/xwaf-pqc
-    backup=$(sudo mktemp -d /var/backups/xwaf-pqc/openssl-upgrade.XXXXXX)
-    sudo cp -a -- "$UNIT_FILE" "$backup/haproxy-pqc.service"
-    printf '복구에 사용할 unit 백업 %s\n' "$backup/haproxy-pqc.service"
+    test "$(systemctl show "$UNIT" -p FragmentPath --value)" = "$UNIT_FILE"
+    test -z "$(systemctl show "$UNIT" -p DropInPaths --value)"
+    test -f "$UNIT_FILE"
+    test ! -L "$UNIT_FILE"
+    previous_state=$(systemctl show "$UNIT" -p ActiveState --value)
+    test "$previous_state" = active || test "$previous_state" = inactive
+    grep -Fq -- "$OLD_HA" "$UNIT_FILE"
+    "$NEW_HA" -c -f /etc/xwaf-pqc/haproxy.cfg
+
+    install -d -m 0700 /var/backups/xwaf-pqc
+    backup_dir=$(mktemp -d /var/backups/xwaf-pqc/openssl-upgrade.XXXXXX)
+    backup="$backup_dir/$UNIT"
+    cp -a -- "$UNIT_FILE" "$backup"
+    printf '복구용 unit %s\n변경 전 상태 %s\n' "$backup" "$previous_state"
+
+    work=$(mktemp -d /etc/systemd/system/.haproxy-pqc-unit.XXXXXX)
+    candidate="$work/$UNIT"
+    trap 'rm -f -- "$candidate"; rmdir -- "$work"' EXIT
+    sed "s|/opt/xwaf-pqc/haproxy/3[.]4[.]9-openssl-3[.]5[.]9/sbin/haproxy|$NEW_HA|g" "$backup" > "$candidate"
+    grep -Fq -- "$NEW_HA" "$candidate"
+    chmod --reference="$UNIT_FILE" "$candidate"
+    chown --reference="$UNIT_FILE" "$candidate"
+    systemd-analyze verify "$candidate"
+    cmp -s "$UNIT_FILE" "$backup"
+    test "$(systemctl show "$UNIT" -p ActiveState --value)" = "$previous_state"
+    mv -T -- "$candidate" "$UNIT_FILE"
+    restorecon "$UNIT_FILE"
+    systemctl daemon-reload
+    if [ "$previous_state" = active ]; then systemctl restart "$UNIT"; fi
+    systemctl show "$UNIT" -p ActiveState -p MainPID -p ExecStart
 )
 ```
 
-`sudoedit /etc/systemd/system/haproxy-pqc.service`에서 `ExecStartPre`, `ExecStart`, `ExecReload`에 있는 HAProxy 실행 파일 경로를 `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.10/sbin/haproxy`로 바꿉니다. 서비스 재시작 중 기존 연결이 끊길 수 있으므로 운영 전환은 점검 시간에 실행합니다. [HAProxy 관리 매뉴얼](https://docs.haproxy.org/3.4/management.html)
-
-```bash
-sudo systemd-analyze verify /etc/systemd/system/haproxy-pqc.service &&
-sudo systemctl daemon-reload &&
-sudo systemctl restart haproxy-pqc.service &&
-systemctl is-active haproxy-pqc.service
-```
-
-8.1을 반복해 실제 PID의 실행 경로와 SSL 버전 3.5.10을 확인합니다. 이어서 새 연결을 열어 기존 인증서 지문, `Verification: OK`, `X25519MLKEM768`, HTTP 200을 확인합니다. xWAF가 운영 경로라면 실제 xWAF 요청도 검증합니다. OS OpenSSL 체크섬은 1.1의 기준값과 비교합니다.
+설치된 HAProxy의 `-vv` 출력과 unit의 다음 기동 경로를 확인합니다. 서비스가 실행 중이면 8.1에서 실제 PID의 실행 경로를 확인하고, 새 연결에서 기존 인증서 지문, `Verification: OK`, `X25519MLKEM768`, HTTP 200을 검증합니다. xWAF가 운영 경로라면 실제 xWAF 요청도 확인합니다. OS OpenSSL 체크섬은 1.1의 기준값과 비교합니다.
 
 ### 8.4 전환 실패 시 복구
 
-8.3에서 기록한 unit 백업을 복원하고, 3.5.9 바이너리로 설정 검사 후 기존 서비스를 재시작합니다.
+138번의 root Bash에서 8.3이 출력한 unit 백업과 변경 전 서비스 상태를 입력합니다. 백업 unit과 3.5.9 바이너리로 설정을 검사한 뒤 복원합니다. 전환 전에 서비스가 실행 중이었다면 재시작합니다.
 
 ```bash
 (
     set -euo pipefail
+    umask 077
     read -r -p '8.3에서 기록한 unit 백업 전체 경로: ' backup
-    UNIT_FILE=/etc/systemd/system/haproxy-pqc.service
+    read -r -p '전환 직전 상태(active 또는 inactive): ' previous_state
+    test "$previous_state" = active || test "$previous_state" = inactive
+    UNIT=haproxy-pqc.service
+    UNIT_FILE="/etc/systemd/system/$UNIT"
     OLD_HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
-    sudo test -s "$backup"
-    sudo "$OLD_HA" -c -f /etc/xwaf-pqc/haproxy.cfg
-    sudo cp -a -- "$backup" "$UNIT_FILE"
-    sudo systemd-analyze verify "$UNIT_FILE"
-    sudo systemctl daemon-reload
-    sudo systemctl restart haproxy-pqc.service
-    systemctl is-active haproxy-pqc.service
-    pid=$(systemctl show haproxy-pqc.service -p MainPID --value)
-    test "$(sudo readlink -e "/proc/$pid/exe")" = "$OLD_HA"
+    test -s "$backup"
+    "$OLD_HA" -c -f /etc/xwaf-pqc/haproxy.cfg
+    work=$(mktemp -d /etc/systemd/system/.haproxy-pqc-restore.XXXXXX)
+    candidate="$work/$UNIT"
+    trap 'rm -f -- "$candidate"; rmdir -- "$work"' EXIT
+    cp -a -- "$backup" "$candidate"
+    systemd-analyze verify "$candidate"
+    mv -T -- "$candidate" "$UNIT_FILE"
+    restorecon "$UNIT_FILE"
+    systemctl daemon-reload
+    if [ "$previous_state" = active ]; then
+        systemctl restart "$UNIT"
+        systemctl is-active "$UNIT"
+        pid=$(systemctl show "$UNIT" -p MainPID --value)
+        test "$(readlink -e "/proc/$pid/exe")" = "$OLD_HA"
+    fi
+    systemctl show "$UNIT" -p ActiveState -p MainPID -p ExecStart
 )
 ```
 
-복구 후 8.1의 TLS·HTTP 기준 시험을 다시 실행합니다. 2026-12-04 현재 대상 서버의 SSH 연결 시간 초과로 3.5.10 운영 반영과 실측 검증은 대기 상태입니다.
+서비스가 실행 중이면 복구 후 8.1의 TLS·HTTP 기준 시험을 다시 실행합니다.
+
+### 8.5 2026-12-04 설치 결과
+
+- `138-haproxy`에서 공식 소스 SHA-256과 OpenSSL 서명을 확인했습니다. OpenSSL 테스트는 349개 파일, 총 4,053개가 통과했습니다.
+- HAProxy 3.4.9를 OpenSSL 3.5.10으로 정적 링크해 설치했습니다. 설치본의 SHA-256을 루프백 시험에 사용한 빌드와 대조하고 실제 운영 설정의 구문 검사를 통과했습니다.
+- 설치된 바이너리로 `127.0.0.1:18443`에서 TLS 1.3, `X25519MLKEM768`, 인증서 검증 성공 및 HTTP 200을 확인했습니다. X25519 단독, TLS 1.2, 잘못된 호스트 이름은 거절됐습니다. 시험 종료 후 18443 포트가 해제됐습니다.
+- `haproxy-pqc.service`의 다음 기동 경로를 갱신했습니다. 설치 검증 시점에 서비스는 `inactive`, `disabled`였습니다. 운영 443과 xWAF 실연결 검증은 5.2의 운영 기동 후 진행합니다. 직전 unit 백업은 `/var/backups/xwaf-pqc/openssl-upgrade.VVugfgTt/haproxy-pqc.service`입니다.
 
 ## 참고 문서
 
