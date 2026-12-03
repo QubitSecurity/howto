@@ -391,27 +391,27 @@ fi
 
 ### 5.1 138번 서버의 `blog.plura.io` 구성
 
-굵은 선은 2026-12-01에 Rocky 9에서 당시 인증서로 직접 검증한 경로입니다. 점선은 실제 xWAF에서 검증할 구간입니다.
+굵은 선은 2026-12-04에 Rocky 9에서 직접 검증한 운영 경로입니다. 점선은 실제 xWAF에서 검증할 구간입니다.
 
 ```mermaid
 flowchart LR
   C["Rocky9 · 외부 시험<br/>SNI / Host: blog.plura.io"]
   W["xWAF"]
-  H["138-haproxy<br/>ens224: 211.43.76.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.9"]
+  H["138-haproxy<br/>ens224: 210.116.76.138:443<br/>ens192: 10.100.10.138:443<br/>HAProxy 3.4.9 + OpenSSL 3.5.10"]
   B["BLOG-200 · nginx<br/>10.100.10.200:80"]
   C ==>|"TLS 1.3 · X25519MLKEM768<br/>인증서 검증 OK · HTTP 200"| H
   H ==>|"HTTP 80 · Host: blog.plura.io"| B
   W -.->|"원본 방향 TLS 및 HTTP 응답 검증 대기"| H
 ```
 
-아래 설정은 당시 `ens224`에 `211.43.76.138/26`, `ens192`에 `10.100.10.138/24`를 할당한 구성입니다. 별도 Rocky 9 직접 연결 로그에는 `210.116.76.138`도 기록되어 있습니다. 현재 주소 및 두 주소의 관계는 미확인입니다. 적용 전에 `ip -br -4 addr`와 `sudo ss -lntp 'sport = :443'`로 138번의 인터페이스와 리스너를 확인합니다. Rocky 9와 xWAF에서 연결할 원본 IP는 각 네트워크 경로에서 확인합니다. NAT 또는 VIP를 사용하면 외부 접속 주소와 HAProxy의 로컬 바인드 주소가 다를 수 있습니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
+2026-12-04에 `ens224`의 `210.116.76.138/26`, `ens192`의 `10.100.10.138/24`와 두 주소의 443 리스너를 확인했습니다. Rocky 9의 원본 직접 시험은 공개 주소 `210.116.76.138`을 사용했습니다. 주소를 바꾼 경우 `ip -br -4 addr`와 `sudo ss -lntp 'sport = :443'`로 인터페이스와 리스너를 확인합니다. NAT 또는 VIP를 사용하면 로컬 바인드 주소와 외부 접속 주소가 다를 수 있습니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
 
 3.2의 `global`과 `defaults`를 사용하고 `/etc/xwaf-pqc/haproxy.cfg`의 운영 frontend와 backend를 다음과 같이 작성합니다. 양쪽 443은 TLS 1.3과 `X25519MLKEM768`을 사용합니다. HAProxy는 TLS를 종료한 뒤 `BLOG-200`으로 HTTP를 전달합니다.
 
 ```haproxy
 frontend myfrontend_secure
     bind 10.100.10.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
-    bind 211.43.76.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
+    bind 210.116.76.138:443 ssl crt /etc/xwaf-pqc/SSL/plura.io.pem ssl-min-ver TLSv1.3 ssl-max-ver TLSv1.3 curves X25519MLKEM768 alpn http/1.1
 
     acl blog_host hdr(host) -i blog.plura.io blog.plura.io:443
     http-request deny unless blog_host
@@ -423,7 +423,7 @@ backend BLOG
     server BLOG-200 10.100.10.200:80 check
 ```
 
-`/etc/xwaf-pqc/SSL/plura.io.pem`은 서버 인증서와 대응하는 개인키를 포함합니다. 이번 구성은 사설 루트 CA가 서버 인증서를 직접 서명하므로 PEM에는 서버 인증서와 개인키만 넣습니다. 중간 CA를 도입하는 경우 PEM에 필요한 중간 인증서를 함께 넣습니다. PEM은 root 소유 `0600`으로 관리합니다. [HAProxy TLS 설정](https://www.haproxy.com/documentation/haproxy-configuration-tutorials/security/ssl-tls/basics-enable-tls/)
+`/etc/xwaf-pqc/SSL/plura.io.pem`은 서버 인증서와 대응하는 개인키를 포함합니다. 2026-12-04 운영 시험에는 기존 자체 서명 서버 인증서를 사용했습니다. 5.2에서 사설 루트 CA가 직접 서명한 인증서로 교체할 때도 PEM에 서버 인증서와 개인키를 넣습니다. 중간 CA를 도입하는 경우 필요한 중간 인증서를 함께 넣습니다. PEM은 root 소유 `0600`으로 관리합니다. [HAProxy TLS 설정](https://www.haproxy.com/documentation/haproxy-configuration-tutorials/security/ssl-tls/basics-enable-tls/)
 
 `option forwardfor`는 연결 출발지 IP를 `X-Forwarded-For` 목록 끝에 추가합니다. xWAF를 경유하면 그 주소가 xWAF의 출발지일 수 있습니다. 백엔드에서 최종 사용자 IP가 필요하면 xWAF에서 정리한 헤더를 신뢰할 조건과 신뢰하는 프록시 주소 범위를 정합니다. 외부 클라이언트가 전달한 헤더 값을 그대로 IP 기반 접근제어에 사용하면 임의의 주소로 판단될 수 있습니다. [HAProxy 전달 헤더 동작](https://docs.haproxy.org/3.4/configuration.html#4-option%20forwardfor)
 
@@ -546,50 +546,59 @@ sudo ss -lntp 'sport = :443'
 
 서비스가 실행 중이면 5.3의 새 연결에서 갱신 인증서 지문과 HTTP 200을 확인합니다. 중지 중에 PEM을 반영한 경우 이 검증은 다음 기동 후에 실행합니다. reload 또는 새 연결 검증에 실패하면 6절의 백업 복원 절차를 사용합니다.
 
-### 5.3 운영 인증서 배포와 Rocky9 직접 시험
+### 5.3 Rocky 9 원본 직접 접속과 PQC 그룹 확인
 
-CA 서버의 공개 **`rootCA.crt`**를 신뢰할 수 있는 경로로 Rocky 9의 `/root/rootCA.crt`에 복사합니다. CA 서버에서 확인한 SHA-256 지문을 별도 신뢰 경로로 받아 대조합니다. CA를 직접 신뢰해야 하는 Windows PC, Firefox 및 EDR에도 전달하는 파일은 `rootCA.crt`입니다. 설치 위치는 각 검증 클라이언트가 사용하는 신뢰 저장소입니다. 개인키와 결합 PEM은 서버의 보호된 저장소에서 관리합니다. [OpenSSL 신뢰 앵커](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trust-anchors)
+2026-12-04 Rocky 9 시험에는 기존 자체 서명 서버 인증서인 **`/root/blog-origin.crt`**를 사용했습니다. 138번에서 확인한 당시 서버 인증서의 SHA-256 지문은 `23:83:E2:9F:11:91:EC:AE:DE:9D:C5:AD:74:CB:EC:75:91:9D:87:FC:EE:3F:37:6E:C8:E1:30:8D:38:AD:35:DA`입니다.
+
+5.2에서 사설 루트 CA가 직접 서명한 서버 인증서로 전환한 뒤에는 CA 서버의 공개 `rootCA.crt`를 Rocky 9에 `/root/rootCA.crt`로 복사하고, CA 서버에서 확인한 지문과 대조합니다. 아래 `TRUST_FILE`에 이 경로를 지정합니다. 같은 CA를 신뢰해야 하는 Windows PC, Firefox 및 EDR에도 공개 `rootCA.crt`를 전달합니다. [OpenSSL 신뢰 앵커](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trust-anchors)
 
 ```bash
 # Rocky 9 시험 클라이언트의 root Bash
-openssl x509 -in /root/rootCA.crt -noout -subject -sha256 -fingerprint
-read -r -p '이 Rocky 9에서 접속할 원본 IPv4 주소: ' ORIGIN_IP
+ORIGIN_IP=210.116.76.138
+TRUST_FILE=/root/blog-origin.crt
+openssl x509 -in "$TRUST_FILE" -noout -subject -sha256 -fingerprint
 ```
 
-같은 셸에서 PQC 지원 OpenSSL로 확인한 원본 IP에 직접 연결합니다. 5.2에서 기록한 갱신 인증서의 지문을 준비합니다.
+#### OpenSSL로 실제 협상 그룹 확인
+
+같은 셸에서 PQC를 지원하는 OpenSSL을 사용합니다. 인증서 교체 후 지문을 대조할 때는 5.2에서 기록한 갱신 인증서 지문을 기준으로 삼습니다.
 
 ```bash
 openssl s_client -connect "${ORIGIN_IP}:443" \
     -servername blog.plura.io -tls1_3 -groups X25519MLKEM768 \
-    -CAfile /root/rootCA.crt -verify_hostname blog.plura.io \
+    -CAfile "$TRUST_FILE" -verify_hostname blog.plura.io \
     -verify_return_error -brief </dev/null
 
 (
     set -o pipefail
     openssl s_client -connect "${ORIGIN_IP}:443" \
         -servername blog.plura.io -tls1_3 -groups X25519MLKEM768 \
-        -CAfile /root/rootCA.crt -verify_hostname blog.plura.io \
+        -CAfile "$TRUST_FILE" -verify_hostname blog.plura.io \
         -verify_return_error </dev/null |
         openssl x509 -noout -dates -sha256 -fingerprint
 )
 ```
 
-`Protocol version: TLSv1.3`, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768`과 새 서버 인증서 지문을 확인합니다. `ClientHello`에서 그룹을 제안하고 `ServerHello`의 `key_share`에서 그룹을 선택합니다. `TLS_AES_256_GCM_SHA384`는 데이터 암호화에 쓰인 암호 스위트입니다. [TLS 1.3 키 교환](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8)
+`Protocol version: TLSv1.3`, `Verification: OK`, **`Negotiated TLS1.3 group: X25519MLKEM768`**과 서버 인증서 지문을 확인합니다. `ClientHello`에서 그룹을 제안하고 `ServerHello`의 `key_share`에서 그룹을 선택합니다. `TLS_AES_256_GCM_SHA384`는 데이터 암호화에 쓰인 암호 스위트입니다. [OpenSSL s_client](https://docs.openssl.org/3.5/man1/openssl-s_client/) · [TLS 1.3 키 교환](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8)
 
-같은 클라이언트의 PQC 지원 curl로 HTTPS 요청이 HTTP 백엔드까지 전달되는지 확인합니다. `--noproxy blog.plura.io`는 이 호스트에 프록시를 사용하지 않으며, `--resolve`는 SNI와 HTTP Host를 `blog.plura.io`로 유지한 채 지정한 원본 IP에 연결합니다. 출력은 `HTTP 200`이어야 합니다.
+#### curl로 원본의 HTTPS 응답 확인
+
+`--noproxy blog.plura.io`는 이 시험에서 프록시를 건너뜁니다. `--resolve`는 SNI와 HTTP Host를 `blog.plura.io`로 유지한 채 지정한 원본 IP에 연결합니다. `--curves X25519MLKEM768`은 OpenSSL 기반 curl이 제안하는 그룹을 하나로 제한합니다. [curl 옵션](https://curl.se/docs/manpage.html#--curves)
 
 ```bash
 curl -v --noproxy blog.plura.io \
     --resolve "blog.plura.io:443:$ORIGIN_IP" \
     --tlsv1.3 --tls-max 1.3 --curves X25519MLKEM768 \
-    --cacert /root/rootCA.crt \
+    --cacert "$TRUST_FILE" \
     --connect-timeout 5 --max-time 15 \
     -o /dev/null -w '\nHTTP %{http_code}\n' https://blog.plura.io/
 ```
 
+curl 출력에서 원본 IP로 연결됐는지, `SSL certificate verify ok.`와 `HTTP 200`이 나오는지 확인합니다. 시험에 사용한 curl 7.76.1의 `-v`는 TLS 버전과 암호 스위트까지만 표시합니다. 협상 그룹 이름의 출력은 위 OpenSSL 절차에서 확인합니다. [curl 7.76.1의 TLS 로그 출력](https://github.com/curl/curl/blob/curl-7_76_1/lib/vtls/openssl.c#L3154-L3157)
+
 ### 5.4 실제 xWAF 원본 연동
 
-xWAF의 원본 연결 대상은 xWAF에서 확인한 원본 IP의 443 포트입니다. 원본 연결용 신뢰 저장소에 `rootCA.crt`를 등록하고, SNI, 인증서 검증 대상 이름 및 HTTP Host에 `blog.plura.io`를 사용합니다. 실제 xWAF에서 원본으로 요청해 `X25519MLKEM768` 협상, 인증서 검증 성공, HTTP 200을 확인합니다.
+xWAF의 원본 연결 대상은 xWAF에서 확인한 원본 IP의 443 포트입니다. SNI, 인증서 검증 대상 이름 및 HTTP Host에 `blog.plura.io`를 사용합니다. 현재 자체 서명 운영 인증서를 사용할 때는 xWAF가 그 인증서를 직접 신뢰할 수 있는지 확인합니다. 사설 CA가 서명한 인증서로 전환한 뒤에는 원본 연결용 신뢰 저장소에 `rootCA.crt`를 등록합니다. 실제 xWAF에서 원본으로 요청해 `X25519MLKEM768` 협상, 인증서 검증 성공, HTTP 200을 확인합니다.
 
 xWAF 출발지의 TCP 443을 허용해야 할 때는 실제 egress CIDR과 `ens224`의 firewalld zone을 확정해 적용합니다. 아래는 IPv4 허용 규칙입니다. xWAF 출발지로 접근을 제한하려면 같은 zone의 기존 `https` 서비스, 443 포트 및 다른 허용 규칙도 함께 확인합니다. [firewalld rich rule 문법](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html)
 
@@ -665,7 +674,7 @@ sudo systemctl enable haproxy-pqc.service
 
 Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니다. 설치와 루프백 시험의 서버 로그는 `/var/lib/xwaf-pqc/reports/20261201T043527Z/`에 있습니다.
 
-갱신 PEM 적용 후에는 시험 시각과 원본 IP, 서버 인증서 SHA-256 지문, CA 검증 결과, `X25519MLKEM768` 협상, Rocky 9 직접 연결 및 실제 xWAF 경유 HTTP 상태를 기록합니다. 갱신 PEM의 실측은 기록 대기 상태입니다.
+3.5.10 설치 후 기존 자체 서명 인증서로 수행한 운영 직접 시험은 8.6에 기록했습니다. 사설 CA가 서명한 갱신 PEM을 적용하면 같은 항목을 다시 확인합니다.
 
 ## 8. 운영 OpenSSL 3.5.9를 3.5.10으로 갱신
 
@@ -789,7 +798,17 @@ Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니
 - `138-haproxy`에서 공식 소스 SHA-256과 OpenSSL 서명을 확인했습니다. OpenSSL 테스트는 349개 파일, 총 4,053개가 통과했습니다.
 - HAProxy 3.4.9를 OpenSSL 3.5.10으로 정적 링크해 설치했습니다. 설치본의 SHA-256을 루프백 시험에 사용한 빌드와 대조하고 실제 운영 설정의 구문 검사를 통과했습니다.
 - 설치된 바이너리로 `127.0.0.1:18443`에서 TLS 1.3, `X25519MLKEM768`, 인증서 검증 성공 및 HTTP 200을 확인했습니다. X25519 단독, TLS 1.2, 잘못된 호스트 이름은 거절됐습니다. 시험 종료 후 18443 포트가 해제됐습니다.
-- `haproxy-pqc.service`의 다음 기동 경로를 갱신했습니다. 설치 검증 시점에 서비스는 `inactive`, `disabled`였습니다. 운영 443과 xWAF 실연결 검증은 5.2의 운영 기동 후 진행합니다. 직전 unit 백업은 `/var/backups/xwaf-pqc/openssl-upgrade.VVugfgTt/haproxy-pqc.service`입니다.
+- `haproxy-pqc.service`의 다음 기동 경로를 갱신했습니다. 설치 검증 시점에 서비스는 `inactive`, `disabled`였습니다. 이후 운영 기동과 외부 시험은 8.6에 기록했습니다. 직전 unit 백업은 `/var/backups/xwaf-pqc/openssl-upgrade.VVugfgTt/haproxy-pqc.service`입니다.
+
+### 8.6 2026-12-04 운영 기동과 최종 직접 검증
+
+| 확인 항목 | 결과 |
+|---|---|
+| 서비스 및 부팅 자동 시작 | `haproxy-pqc.service`가 `active`, `enabled` 상태로 확인됐습니다. `multi-user.target.wants`의 등록 링크로 다음 부팅 시 자동 시작 설정을 확인했습니다. |
+| 서버 직접 TLS 시험 | 138번에서 `10.100.10.138:443`, `210.116.76.138:443` 양쪽에 직접 연결했습니다. OpenSSL 출력에서 TLS 1.3, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768` 및 HTTP 200을 확인했습니다. |
+| Rocky 9에서 공개 원본 직접 시험 | 08:03:52 KST 응답 기록에서 `--noproxy blog.plura.io`로 `210.116.76.138:443`에 직접 연결했습니다. 기존 `/root/blog-origin.crt`로 인증서 검증이 성공했고, TLS 1.3과 `HTTP/1.1 200 OK`가 확인됐습니다. |
+| Rocky 9에서 프록시를 경유한 시험 | 프록시 `172.16.11.205:3128`는 CONNECT에 200을 반환했고, 이어진 TLS 핸드셰이크는 실패했습니다. 원본 직접 시험에는 5.3의 프록시 제외 옵션을 사용합니다. |
+| 실제 xWAF 원본 연동 | xWAF 발신 요청의 협상 그룹과 HTTP 응답은 5.4에서 검증합니다. |
 
 ## 참고 문서
 
