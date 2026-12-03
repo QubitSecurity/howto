@@ -8,7 +8,7 @@
 | OpenSSL 정적 라이브러리 | `/opt/xwaf-pqc/openssl/3.5.9/lib` |
 | HAProxy 바이너리 | `/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy` |
 | 시험 endpoint | `127.0.0.1:18443` |
-| 운영 endpoint | `blog.plura.io` · `211.43.76.138:443` |
+| 운영 endpoint | `blog.plura.io:443` · 바인드 및 원본 접속 주소 확인은 5.1 참조 |
 | 운영 설정·unit | `/etc/xwaf-pqc/haproxy.cfg` · `/etc/systemd/system/haproxy-pqc.service` |
 | 서비스 계정 | `haproxy-pqc` |
 
@@ -357,7 +357,7 @@ sudo rm -f -- "$CERT_DIR/key.pem" "$CERT_DIR/site.pem"
 
 ### 5.1 138번 서버의 `blog.plura.io` 구성
 
-굵은 선은 Rocky9에서 직접 검증한 경로입니다. 점선은 실제 xWAF 연동 검증이 남은 구간입니다.
+굵은 선은 2026-12-01에 Rocky 9에서 당시 인증서로 직접 검증한 경로입니다. 점선은 실제 xWAF에서 검증할 구간입니다.
 
 ```mermaid
 flowchart LR
@@ -370,7 +370,7 @@ flowchart LR
   W -.->|"원본 방향 TLS 및 HTTP 응답 검증 대기"| H
 ```
 
-138번의 공인 주소 `211.43.76.138/26`은 `ens224`에 직접 할당하고, 사설 주소 `10.100.10.138/24`는 `ens192`에 둡니다. 운영 기동 전에 두 주소의 할당과 외부 클라이언트로의 반환 경로를 확인합니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
+아래 설정은 당시 `ens224`에 `211.43.76.138/26`, `ens192`에 `10.100.10.138/24`를 할당한 구성입니다. 별도 Rocky 9 직접 연결 로그에는 `210.116.76.138`도 기록되어 있습니다. 현재 주소 및 두 주소의 관계는 미확인입니다. 적용 전에 `ip -br -4 addr`와 `sudo ss -lntp 'sport = :443'`로 138번의 인터페이스와 리스너를 확인합니다. Rocky 9와 xWAF에서 연결할 원본 IP는 각 네트워크 경로에서 확인합니다. NAT 또는 VIP를 사용하면 외부 접속 주소와 HAProxy의 로컬 바인드 주소가 다를 수 있습니다. [RHEL 8 정적 IPv4 설정](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/8/html/configuring_basic_system_settings/assembly_configuring-and-managing-network-access_configuring-basic-system-settings)
 
 3.2의 `global`과 `defaults`를 사용하고 `/etc/xwaf-pqc/haproxy.cfg`의 운영 frontend와 backend를 다음과 같이 작성합니다. 양쪽 443은 TLS 1.3과 `X25519MLKEM768`을 사용합니다. HAProxy는 TLS를 종료한 뒤 `BLOG-200`으로 HTTP를 전달합니다.
 
@@ -389,66 +389,155 @@ backend BLOG
     server BLOG-200 10.100.10.200:80 check
 ```
 
-`/etc/xwaf-pqc/SSL/plura.io.pem`은 서버 인증서와 대응하는 개인키를 포함하는 HAProxy용 PEM입니다. 발급 체인이 있는 인증서는 필요한 중간 인증서도 포함합니다. 파일은 root 소유 `0600`으로 관리합니다.
+`/etc/xwaf-pqc/SSL/plura.io.pem`은 서버 인증서와 대응하는 개인키를 포함합니다. 이번 구성은 사설 루트 CA가 서버 인증서를 직접 서명하므로 PEM에는 서버 인증서와 개인키만 넣습니다. 중간 CA를 도입하는 경우 PEM에 필요한 중간 인증서를 함께 넣습니다. PEM은 root 소유 `0600`으로 관리합니다. [HAProxy TLS 설정](https://www.haproxy.com/documentation/haproxy-configuration-tutorials/security/ssl-tls/basics-enable-tls/)
+
+`option forwardfor`는 연결 출발지 IP를 `X-Forwarded-For` 목록 끝에 추가합니다. xWAF를 경유하면 그 주소가 xWAF의 출발지일 수 있습니다. 백엔드에서 최종 사용자 IP가 필요하면 xWAF에서 정리한 헤더를 신뢰할 조건과 신뢰하는 프록시 주소 범위를 정합니다. 외부 클라이언트가 전달한 헤더 값을 그대로 IP 기반 접근제어에 사용하면 임의의 주소로 판단될 수 있습니다. [HAProxy 전달 헤더 동작](https://docs.haproxy.org/3.4/configuration.html#4-option%20forwardfor)
 
 사설망 상태 페이지를 구성할 경우 `listen stats`에 `bind 10.100.10.138:8088`, `mode http`, `stats enable`, `stats uri /haproxy?stats`, `stats show-node`를 설정하고 승인된 관리 인증 정보를 `stats auth`에 지정합니다. `BLOG-200`의 `L4OK`는 백엔드 TCP 상태를 나타냅니다. HTTP 응답은 5.3의 외부 요청으로 확인합니다.
 
 ### 5.2 운영 서비스 기동과 reload
 
-3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성합니다. 운영용 `Description`, `RuntimeDirectory=haproxy-pqc`, PID 경로 `/run/haproxy-pqc/haproxy.pid`, 구성 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. unit을 최초 등록할 때는 설정과 unit을 검사한 뒤 기동합니다.
+#### 갱신 PEM 준비
+
+CA 서버에서 발급한 `plura.io.renewed.crt`와 공개 `rootCA.crt`를 138번의 `/root/plura-site-certificate/`에 저장합니다. CA 서버에서 확인한 각 인증서의 SHA-256 지문과 대조합니다. 인증서 SAN에는 `plura.io`와 `*.plura.io`가 들어 있어야 합니다. 발급 시 `-days 3650`은 발급일부터 3,650일을 뜻합니다. 기존 루트 CA를 쓰는 경우 남은 유효기간 안에서 서버 인증서 만료일을 정합니다. [OpenSSL 인증서 발급 옵션](https://docs.openssl.org/3.5/man1/openssl-x509/)
+
+138번의 root Bash에서 실행합니다. 이 예시는 운영 PEM의 기존 개인키를 재사용합니다. 최초 설치에서 대응하는 서버 개인키가 `/root/plura-site-certificate/plura.io.key`에 있다면 `KEY_SOURCE=plura.io.key`로 지정합니다. 갱신 인증서에 다른 키를 사용했다면 해당 개인키를 보유한 서버에서 키 일치를 확인하고 PEM을 조립한 뒤, 완성된 PEM을 138번의 보호된 경로로 전송합니다.
+
+```bash
+(
+    set -euo pipefail
+    umask 077
+    cd /root/plura-site-certificate
+    SSL=/opt/xwaf-pqc/openssl/3.5.9/bin/openssl
+    CERT=plura.io.renewed.crt
+    KEY_SOURCE=/etc/xwaf-pqc/SSL/plura.io.pem
+    STAGED=plura.io.renewed.pem
+
+    for host in plura.io blog.plura.io; do
+        "$SSL" verify -CAfile rootCA.crt -purpose sslserver -verify_hostname "$host" "$CERT"
+    done
+    "$SSL" x509 -in "$CERT" -noout -dates -ext subjectAltName
+    "$SSL" x509 -in "$CERT" -noout -sha256 -fingerprint
+    "$SSL" x509 -in rootCA.crt -noout -dates -sha256 -fingerprint
+
+    work=$(mktemp -d .plura-pem.XXXXXX)
+    trap 'rm -f -- "$work/key.pem" "$work/site.pem"; rmdir -- "$work"' EXIT
+    "$SSL" pkey -in "$KEY_SOURCE" -out "$work/key.pem"
+    cert_pub=$("$SSL" x509 -in "$CERT" -noout -pubkey)
+    key_pub=$("$SSL" pkey -in "$work/key.pem" -pubout)
+    if [[ "$cert_pub" != "$key_pub" ]]; then
+        echo '갱신 인증서와 운영 개인키가 일치하지 않습니다.' >&2
+        exit 1
+    fi
+    "$SSL" x509 -in "$CERT" -outform PEM > "$work/site.pem"
+    cat "$work/key.pem" >> "$work/site.pem"
+    ln -T -- "$work/site.pem" "$STAGED"
+    ls -l "$STAGED"
+)
+```
+
+#### 최초 기동
+
+3.3의 unit을 `/etc/systemd/system/haproxy-pqc.service`로 작성합니다. 운영용 `Description`, `RuntimeDirectory=haproxy-pqc`, PID 경로 `/run/haproxy-pqc/haproxy.pid`, 구성 경로 `/etc/xwaf-pqc/haproxy.cfg`를 적용합니다. 최초 설치에서는 5.1의 운영 경로에 PEM을 설치한 뒤 설정과 unit을 검사합니다. 이미 운영 PEM이 있다면 아래의 운영 PEM 교체 절차를 사용합니다.
 
 ```bash
 HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+LIVE=/etc/xwaf-pqc/SSL/plura.io.pem
+sudo test ! -e "$LIVE" &&
+sudo test ! -L "$LIVE" &&
+sudo install -d -m 0700 /etc/xwaf-pqc/SSL &&
+sudo install -o root -g root -m 0600 /root/plura-site-certificate/plura.io.renewed.pem "$LIVE" &&
+sudo restorecon "$LIVE" &&
 sudo "$HA" -c -f /etc/xwaf-pqc/haproxy.cfg &&
 sudo systemd-analyze verify /etc/systemd/system/haproxy-pqc.service &&
 sudo systemctl daemon-reload &&
 sudo systemctl start haproxy-pqc.service
 ```
 
-실행 중인 서비스에 `haproxy.cfg` 변경을 반영할 때는 아래와 같이 reload합니다. `ss`에서 공인·사설 443을 수신하는 새 worker를 확인한 뒤 외부 시험을 실행합니다.
+#### 운영 PEM 교체
+
+138번의 root Bash에서 실행합니다. 현재 unit과 설정 경로를 `systemctl cat haproxy-pqc.service`로 확인합니다. 아래 명령은 이미 운영 PEM이 있는 환경에서 직전 PEM을 백업하고 갱신 PEM을 반영합니다. 설정 검사가 실패하면 디스크의 기존 PEM을 즉시 복원합니다.
 
 ```bash
-HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
-sudo "$HA" -c -f /etc/xwaf-pqc/haproxy.cfg &&
-sudo systemctl reload haproxy-pqc.service
-sudo journalctl -u haproxy-pqc.service -n 30 --no-pager
-sudo ss -lntp 'sport = :443'
+(
+    set -euo pipefail
+    umask 077
+    HA=/opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy
+    CFG=/etc/xwaf-pqc/haproxy.cfg
+    STAGED=/root/plura-site-certificate/plura.io.renewed.pem
+    LIVE=$(readlink -e -- /etc/xwaf-pqc/SSL/plura.io.pem)
+    test -s "$STAGED"
+    test -f "$LIVE"
+
+    install -d -m 0700 /var/backups/xwaf-pqc
+    backup_dir=$(mktemp -d /var/backups/xwaf-pqc/pem.XXXXXX)
+    backup="$backup_dir/plura.io.pem"
+    cp -a -- "$LIVE" "$backup"
+    printf '직전 PEM 백업 %s\n' "$backup"
+
+    next=$(mktemp -- "$(dirname -- "$LIVE")/.plura.io.pem.XXXXXX")
+    trap 'rm -f -- "$next"' EXIT
+    install -o root -g root -m 0600 -- "$STAGED" "$next"
+    if selinuxenabled; then chcon --reference="$LIVE" "$next"; fi
+    mv -T -- "$next" "$LIVE"
+    if ! "$HA" -c -f "$CFG"; then
+        cp -a -- "$backup" "$next"
+        mv -T -- "$next" "$LIVE"
+        echo '설정 검사 실패로 직전 PEM을 복원했습니다.' >&2
+        exit 1
+    fi
+    systemctl reload haproxy-pqc.service
+    journalctl -u haproxy-pqc.service -n 30 --no-pager
+    ss -lntp 'sport = :443'
+)
 ```
+
+5.3의 새 연결에서 제공되는 인증서의 지문이 갱신본과 같고 HTTP 200이 반환되어야 교체 완료입니다. reload 또는 새 연결 검증에 실패하면 6절의 백업 복원 절차를 사용합니다.
 
 ### 5.3 운영 인증서 배포와 Rocky9 직접 시험
 
-138번에서 HAProxy가 사용하는 **자체 서명 X.509 서버 공개 인증서**를 추출합니다. `openssl x509`는 `CERTIFICATE` 블록만 출력합니다. 이 `.crt`를 신뢰된 경로로 Rocky9의 `/root/blog-origin.crt`에 복사합니다. 개인키가 포함된 HAProxy용 PEM은 서버에서 관리합니다. `--cacert`와 `-CAfile`은 해당 시험에서 공개 인증서를 신뢰 앵커로 지정합니다. [OpenSSL x509](https://docs.openssl.org/3.5/man1/openssl-x509/) · [OpenSSL 신뢰 앵커](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trust-anchors)
+CA 서버의 공개 **`rootCA.crt`**를 신뢰할 수 있는 경로로 Rocky 9의 `/root/rootCA.crt`에 복사합니다. CA 서버에서 확인한 SHA-256 지문을 별도 신뢰 경로로 받아 대조합니다. CA를 직접 신뢰해야 하는 Windows PC, Firefox 및 EDR에도 전달하는 파일은 `rootCA.crt`입니다. 설치 위치는 각 검증 클라이언트가 사용하는 신뢰 저장소입니다. 개인키와 결합 PEM은 서버의 보호된 저장소에서 관리합니다. [OpenSSL 신뢰 앵커](https://docs.openssl.org/3.5/man1/openssl-verification-options/#trust-anchors)
 
 ```bash
-# 138번 서버의 root 셸
-openssl x509 -in /etc/xwaf-pqc/SSL/plura.io.pem -out /root/blog-origin.crt
+# Rocky 9 시험 클라이언트의 root Bash
+openssl x509 -in /root/rootCA.crt -noout -subject -sha256 -fingerprint
+read -r -p '이 Rocky 9에서 접속할 원본 IPv4 주소: ' ORIGIN_IP
 ```
 
-Rocky9의 PQC 지원 OpenSSL에서 공인 IP로 직접 연결해 협상 그룹과 서버 이름을 확인합니다.
+같은 셸에서 PQC 지원 OpenSSL로 확인한 원본 IP에 직접 연결합니다. 5.2에서 기록한 갱신 인증서의 지문을 준비합니다.
 
 ```bash
-openssl s_client -connect 211.43.76.138:443 \
+openssl s_client -connect "${ORIGIN_IP}:443" \
     -servername blog.plura.io -tls1_3 -groups X25519MLKEM768 \
-    -CAfile /root/blog-origin.crt -verify_hostname blog.plura.io \
+    -CAfile /root/rootCA.crt -verify_hostname blog.plura.io \
     -verify_return_error -brief </dev/null
+
+(
+    set -o pipefail
+    openssl s_client -connect "${ORIGIN_IP}:443" \
+        -servername blog.plura.io -tls1_3 -groups X25519MLKEM768 \
+        -CAfile /root/rootCA.crt -verify_hostname blog.plura.io \
+        -verify_return_error </dev/null |
+        openssl x509 -noout -dates -sha256 -fingerprint
+)
 ```
 
-`Protocol version: TLSv1.3`, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768`을 확인합니다. `ClientHello`에서 그룹을 제안하고 `ServerHello`의 `key_share`에서 그룹을 선택합니다. `TLS_AES_256_GCM_SHA384`는 데이터 암호화에 쓰인 암호 스위트입니다. [TLS 1.3 키 교환](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8)
+`Protocol version: TLSv1.3`, `Verification: OK`, `Negotiated TLS1.3 group: X25519MLKEM768`과 새 서버 인증서 지문을 확인합니다. `ClientHello`에서 그룹을 제안하고 `ServerHello`의 `key_share`에서 그룹을 선택합니다. `TLS_AES_256_GCM_SHA384`는 데이터 암호화에 쓰인 암호 스위트입니다. [TLS 1.3 키 교환](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.8)
 
-같은 클라이언트에서 HTTPS 요청이 HTTP 백엔드까지 전달되는지 확인합니다. `--resolve`는 SNI와 HTTP Host를 `blog.plura.io`로 유지하며 공인 원본 IP를 시험합니다.
+같은 클라이언트의 PQC 지원 curl로 HTTPS 요청이 HTTP 백엔드까지 전달되는지 확인합니다. `--noproxy blog.plura.io`는 이 호스트에 프록시를 사용하지 않으며, `--resolve`는 SNI와 HTTP Host를 `blog.plura.io`로 유지한 채 지정한 원본 IP에 연결합니다. 출력은 `HTTP 200`이어야 합니다.
 
 ```bash
-curl -v --noproxy '*' \
-    --resolve blog.plura.io:443:211.43.76.138 \
+curl -v --noproxy blog.plura.io \
+    --resolve "blog.plura.io:443:$ORIGIN_IP" \
     --tlsv1.3 --tls-max 1.3 --curves X25519MLKEM768 \
-    --cacert /root/blog-origin.crt \
+    --cacert /root/rootCA.crt \
     --connect-timeout 5 --max-time 15 \
     -o /dev/null -w '\nHTTP %{http_code}\n' https://blog.plura.io/
 ```
 
 ### 5.4 실제 xWAF 원본 연동
 
-xWAF의 원본 연결 대상은 `211.43.76.138:443`, SNI와 HTTP Host는 `blog.plura.io`입니다. xWAF의 원본 방향 TLS 클라이언트가 `X25519MLKEM768`을 지원하고 서버 인증서를 신뢰하도록 설정합니다. 실제 xWAF에서 원본으로 보낸 요청에서 PQC 협상, 인증서 검증, HTTP 응답을 확인합니다.
+xWAF의 원본 연결 대상은 xWAF에서 확인한 원본 IP의 443 포트입니다. 원본 연결용 신뢰 저장소에 `rootCA.crt`를 등록하고, SNI, 인증서 검증 대상 이름 및 HTTP Host에 `blog.plura.io`를 사용합니다. 실제 xWAF에서 원본으로 요청해 `X25519MLKEM768` 협상, 인증서 검증 성공, HTTP 200을 확인합니다.
 
 xWAF 출발지의 TCP 443을 허용해야 할 때는 실제 egress CIDR과 `ens224`의 firewalld zone을 확정해 적용합니다. 아래는 IPv4 허용 규칙입니다. xWAF 출발지로 접근을 제한하려면 같은 zone의 기존 `https` 서비스, 443 포트 및 다른 허용 규칙도 함께 확인합니다. [firewalld rich rule 문법](https://firewalld.org/documentation/man-pages/firewalld.richlanguage.html)
 
@@ -456,7 +545,7 @@ xWAF 출발지의 TCP 443을 허용해야 할 때는 실제 egress CIDR과 `ens2
 sudo firewall-cmd --get-active-zones
 ZONE='__ACTUAL_ZONE__'
 XWAF_CIDR='__ACTUAL_XWAF_IPV4_CIDR__'
-BIND_IP='211.43.76.138'
+read -r -p '138번 인터페이스에 할당된 HAProxy 바인드 IPv4 주소: ' BIND_IP
 PORT='443'
 RULE="rule family=\"ipv4\" source address=\"$XWAF_CIDR\" destination address=\"$BIND_IP\" port port=\"$PORT\" protocol=\"tcp\" accept"
 sudo firewall-cmd --zone="$ZONE" --add-rich-rule="$RULE"
@@ -473,12 +562,35 @@ sudo systemctl enable haproxy-pqc.service
 
 - 신규 운영 listener를 해제하려면 `sudo systemctl disable --now haproxy-pqc.service`를 실행합니다. 추가했던 firewalld 규칙은 같은 `ZONE`과 `RULE`로 `--remove-rich-rule="$RULE"`을 런타임과 `--permanent`에 각각 적용합니다.
 - 기존 PQC 구성을 갱신한 경우 1.1에서 보존한 설정과 unit 경로에서 직전 버전을 복원합니다. 바이너리와 설정 파일 경로가 일치하는지 확인한 뒤 `haproxy -c`, `systemctl daemon-reload`, 해당 unit 재기동과 `ss` 검사를 수행합니다.
-- 자체 서명 서버 인증서를 교체할 때는 새 공개 인증서를 xWAF와 시험 클라이언트의 신뢰 설정에 먼저 추가합니다. 서버 PEM을 교체하고 reload한 뒤 5.3의 검증을 반복합니다.
+- 같은 루트 CA가 서명한 서버 인증서를 갱신할 때는 새 PEM을 배포합니다. 루트 CA를 변경하면 새 PEM을 적용하기 전에 xWAF와 시험 클라이언트에 새 `rootCA.crt`를 등록합니다.
 - OpenSSL 패치 버전을 교체할 때는 새 버전을 별도 경로에 설치하고 그 정적 아카이브로 HAProxy를 다시 빌드합니다. ELF 의존성 확인과 새 루프백 시험을 통과한 바이너리의 경로로 systemd unit을 갱신한 뒤 재기동합니다.
+
+### 인증서 교체 복구
+
+138번의 root Bash에서 5.2가 출력한 직전 PEM 백업 경로를 입력합니다. 복원 후 설정 검사, reload, 실제 연결 검증 순으로 진행합니다.
+
+```bash
+(
+    set -euo pipefail
+    umask 077
+    read -r -p '직전 PEM 백업 전체 경로: ' backup
+    test -s "$backup"
+    LIVE=$(readlink -e -- /etc/xwaf-pqc/SSL/plura.io.pem)
+    next=$(mktemp -- "$(dirname -- "$LIVE")/.plura.io.pem.XXXXXX")
+    trap 'rm -f -- "$next"' EXIT
+    cp -a -- "$backup" "$next"
+    mv -T -- "$next" "$LIVE"
+    /opt/xwaf-pqc/haproxy/3.4.9-openssl-3.5.9/sbin/haproxy -c -f /etc/xwaf-pqc/haproxy.cfg
+    systemctl reload haproxy-pqc.service
+    journalctl -u haproxy-pqc.service -n 30 --no-pager
+)
+```
+
+5.3의 시험을 다시 실행해 복원한 서버 인증서 지문을 확인합니다. 복원한 PEM이 과거 자체 서명 인증서를 제공하는 경우 해당 인증서용으로 사전에 검증한 기존 신뢰 파일을 사용합니다.
 
 ## 7. 대상 장비에서 확인한 결과
 
-2026-12-01에 `138-haproxy`(Rocky Linux 8.10 x86_64)에서 HAProxy 3.4.9와 OpenSSL 3.5.9를 설치하고 동작을 확인했습니다.
+다음 결과는 2026-12-01에 `138-haproxy`(Rocky Linux 8.10 x86_64)에서 당시 설치 구성과 자체 서명 운영 인증서로 확인한 기록입니다.
 
 | 확인 항목 | 결과 |
 |---|---|
@@ -494,6 +606,8 @@ sudo systemctl enable haproxy-pqc.service
 | 실제 xWAF → 고객 HAProxy | 실제 xWAF 발신 요청 검증 대기 |
 
 Rocky9의 공인 원본 직접 시험은 2026-12-01 15:24 KST에 확인했습니다. 설치와 루프백 시험의 서버 로그는 `/var/lib/xwaf-pqc/reports/20261201T043527Z/`에 있습니다.
+
+갱신 PEM 적용 후에는 시험 시각과 원본 IP, 서버 인증서 SHA-256 지문, CA 검증 결과, `X25519MLKEM768` 협상, Rocky 9 직접 연결 및 실제 xWAF 경유 HTTP 상태를 기록합니다. 갱신 PEM의 실측은 기록 대기 상태입니다.
 
 ## 참고 문서
 
